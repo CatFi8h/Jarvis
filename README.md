@@ -119,6 +119,8 @@ Subscriptions and per-chat flags persist to `SUBSCRIBERS_FILE`
 
 ## Roadmap
 
-GR now takes its searches from Telegram. Nike is currently disabled
-(`DISABLED_PARSERS=nike`). Next: same for nike (e.g.
-`/nike_watch <group> <style> <sizes>`) instead of the process-wide env config.
+Jarvis is becoming a public platform at `trains.yurchenko.dev`: Postgres,
+React Mini App + web UI (EN/RU/KA) with charts, an admin panel, and Hetzner VPS
+or home deploys. Ticket purchase comes after that. Target design:
+[`docs/architecture.md`](docs/architecture.md); step-by-step tasks:
+[`docs/tasks/`](docs/tasks/README.md).

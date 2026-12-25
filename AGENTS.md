@@ -146,6 +146,13 @@ When adding an env var: read it in the package's `loadConfig`, add it to
 - `data/`, `.run/`, `subscribers.json`, `gr_searches.json` — runtime state with
   real chat ids and local run files (all gitignored).
 
+## Roadmap
+
+Target architecture: `docs/architecture.md`. Work is split into ordered tasks
+in `docs/tasks/` (start with `00-engineer-brief.md`). If you are implementing
+one, follow its task file; this AGENTS.md describes the code **as it is now**
+and must be updated as tasks land.
+
 ## Known gaps / current state (as of 2026-12-25)
 
 - No tests for `bot`, `nike`, `subs`, `tg`.
