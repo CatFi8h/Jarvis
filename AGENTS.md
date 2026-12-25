@@ -22,21 +22,32 @@ Parsers today:
 
 - Go **1.26** (`go.mod`: module `jarvis-bot`). Only dependency: `github.com/joho/godotenv`.
 - Standard library for everything else: `net/http` (Go 1.22+ pattern routing,
-  `r.PathValue`), `embed`, `log`. No frameworks, no DB.
+  `r.PathValue`), `embed`, `log/slog`. No frameworks, no DB.
+- Tooling: `Makefile`, golangci-lint v2 (`.golangci.yml`), GitHub Actions CI
+  (`.github/workflows/ci.yml` runs `make vet test lint build`).
 - Frontend: plain HTML/CSS/JS in `internal/webapp/static/`, embedded with
   `//go:embed`, uses the Telegram WebApp JS SDK. No build step.
 
 ## Layout
 
 ```
-main.go                  entrypoint only: load .env, bot.New(), Run until SIGINT/SIGTERM
+cmd/jarvis/main.go       entrypoint only: load .env, config.FromEnv(), log.Setup(),
+                         bot.New(cfg), Run until SIGINT/SIGTERM
+Makefile                 build (bin/jarvis) | test | vet | lint | run | docker
+.golangci.yml            govet, staticcheck, errcheck, ineffassign, unused, gofmt
+.github/workflows/ci.yml CI on push/PR
 run.sh                   local runner: build + cloudflared quick tunnel + bot
                          (fg | start | stop | restart | status | logs), state in .run/
 Dockerfile               multi-stage build → alpine image, state in /data
 docker-compose.yml       bot + cloudflared tunnel containers, ./data volume
 data/                    runtime state (subscribers.json, gr_searches.json), gitignored
 internal/
-  bot/bot.go             composition root: reads env, builds tg client + registry,
+  platform/config/       the ONLY place env is read: Config{Telegram, Parsers,
+                         WebApp, GR, Nike, Log}, defaults, validation collecting
+                         all errors; Load(lookup) for tests, FromEnv() for main
+  platform/log/          slog setup (LOG_FORMAT text|json, LOG_LEVEL); For(name)
+                         = default logger with component attr
+  bot/bot.go             composition root: takes *config.Config, builds tg client + registry,
                          registers parsers (skips misconfigured ones), command
                          dispatch, /start /help /status /app, help text,
                          DISABLED_PARSERS
@@ -89,13 +100,12 @@ internal/
 ## Build / test / run
 
 ```sh
-go build ./...
-go vet ./...
-go test ./...          # tests in internal/gr and internal/webapp
+make vet test lint build   # what CI runs (= go vet/test ./..., golangci-lint run, go build ./cmd/jarvis)
+go test ./...          # tests in internal/gr, internal/webapp, internal/platform/*
 cp .env.example .env   # then fill TELEGRAM_BOT_TOKEN etc.
 ./run.sh               # local: bot + tunnel, foreground (start/stop for background)
 docker compose up -d --build   # anywhere with Docker
-go run .               # bare bot, no tunnel (Mini App only if WEBAPP_URL set)
+go run ./cmd/jarvis    # bare bot, no tunnel (Mini App only if WEBAPP_URL set)
 ```
 
 The bot needs `TELEGRAM_BOT_TOKEN` and at least one configured parser; a parser
@@ -109,7 +119,8 @@ instance against the same token while one is running (Telegram returns 409).
 
 - Shared: `TELEGRAM_BOT_TOKEN` (required), `TELEGRAM_CHAT_ID` (optional bootstrap
   subscriber), `SUBSCRIBERS_FILE`, `DISABLED_PARSERS` (comma-separated),
-  `WEBAPP_URL`, `WEBAPP_TUNNEL_METRICS`, `WEBAPP_ADDR` (default `:8090`).
+  `WEBAPP_URL`, `WEBAPP_TUNNEL_METRICS`, `WEBAPP_ADDR` (default `:8090`),
+  `LOG_FORMAT` (`text`|`json`), `LOG_LEVEL` (`debug`|`info`|`warn`|`error`).
 - Nike: `GROUP_KEY`, `STYLE_COLOR`, `TARGET_SIZES`, `MARKETPLACE`, `LANGUAGE`,
   `POLL_INTERVAL`, `NOTIFY_ON_START`.
 - GR: `GR_SEARCHES_FILE`, `ROUTE_TYPE`, `PASSENGERS`, `CHILD_PASSENGERS`,
@@ -117,21 +128,30 @@ instance against the same token while one is running (Telegram returns 409).
   optional request overrides `API_CURL_FILE` > `API_URL`/`API_METHOD`/`API_BODY`/
   `API_HEADERS_JSON`.
 
-When adding an env var: read it in the package's `loadConfig`, add it to
-`.env.example` with a comment, and mention it in README if user-facing.
+All env is read in `internal/platform/config` — nowhere else calls
+`os.Getenv`. Empty value = unset for most vars (run.sh relies on exporting
+`WEBAPP_URL=""`); GR string vars honour set-but-empty (e.g. `API_CURL_FILE=`).
+Durations accept Go syntax or bare minutes. Invalid values fail startup with all
+problems listed; a parser named in `DISABLED_PARSERS` isn't validated; missing
+Nike required vars only skip the nike parser.
+
+When adding an env var: add a field to the right section in
+`internal/platform/config`, a default/validation in `Load`, a test case, an
+entry in `.env.example` with a comment, and README if user-facing.
 
 ## Conventions
 
 - One package per parser under `internal/<name>`, constructor
-  `New(reg *subs.Registry, t *tg.Telegram) (*T, error)` returning an error when
-  config is missing; register it in `bot.New`. Commands are `/<name>_<action>`;
+  `New(cfg config.<Section>, reg *subs.Registry, t *tg.Telegram) (*T, error)`
+  returning an error when config is unusable; register it in `bot.New`. Commands are `/<name>_<action>`;
   update `bot.helpText` and README's command list when adding commands.
 - Parsers are independent: `bot.runSafe` recovers panics per parser. Keep
   shared state behind mutexes (`subs.Registry`, `gr.store` already are).
 - Persisted state is plain JSON files written on mutation; keep JSON field tags
   stable (existing user data depends on them). Runtime-only fields use `json:"-"`.
-- Logging via std `log`; package prefixes like `[webapp]`. User-facing text is
-  emoji-led, short, English.
+- Logging via `log/slog` with attributes, never `fmt.Sprintf` into the
+  message; get a logger with `platformlog.For("<component>")`. Never log tokens,
+  initData or session ids. User-facing text is emoji-led, short, English.
 - Comments explain *why* (package docs at top of each file are thorough — keep
   that style). Stdlib-first; don't add dependencies without a reason.
 - Tests are table/fixture style against real captured responses in

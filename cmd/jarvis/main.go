@@ -5,12 +5,13 @@
 // the addressed parser, while a shared subscriber registry lets each chat opt in
 // to whichever parsers it wants and receive that parser's messages only.
 //
-// All wiring and lifecycle live in internal/bot; main is just the entrypoint.
+// main is just the entrypoint: load .env, read and validate the config once
+// (internal/platform/config), set up logging, then hand over to internal/bot.
 package main
 
 import (
 	"context"
-	"log"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -18,22 +19,30 @@ import (
 	"github.com/joho/godotenv"
 
 	"jarvis-bot/internal/bot"
+	"jarvis-bot/internal/platform/config"
+	platformlog "jarvis-bot/internal/platform/log"
 )
 
 func main() {
-	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
-	log.SetPrefix("[jarvis] ")
+	_ = godotenv.Load() // optional; real env vars win over .env
 
-	_ = godotenv.Load()
-
-	b, err := bot.New()
+	cfg, err := config.FromEnv()
 	if err != nil {
-		log.Fatal(err)
+		// Logging isn't configured yet (LOG_* may be what's broken).
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	log := platformlog.Setup(cfg.Log).With("component", "jarvis")
+
+	b, err := bot.New(cfg)
+	if err != nil {
+		log.Error("startup failed", "err", err)
+		os.Exit(1)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	b.Run(ctx)
-	log.Println("shutting down")
+	log.Info("shutting down")
 }

@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"os"
 	"sync"
+
+	platformlog "jarvis-bot/internal/platform/log"
 )
 
 // Prefs are one chat's preferences for one parser.
@@ -55,8 +57,12 @@ func (r *Registry) save() {
 	for _, s := range r.subs {
 		list = append(list, s)
 	}
-	if data, err := json.MarshalIndent(list, "", "  "); err == nil {
-		os.WriteFile(r.path, data, 0o644)
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err == nil {
+		err = os.WriteFile(r.path, data, 0o644)
+	}
+	if err != nil {
+		platformlog.For("subs").Error("saving subscribers failed", "path", r.path, "err", err)
 	}
 }
 

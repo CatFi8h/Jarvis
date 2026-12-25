@@ -40,11 +40,15 @@ Telegram user without any login. With neither `WEBAPP_URL` nor
 ## Layout
 
 ```
-main.go                # entrypoint
+cmd/jarvis/main.go     # entrypoint: load .env, config, logging, run the bot
 run.sh                 # local runner (bot + quick tunnel)
+Makefile               # build / test / vet / lint / run / docker
 Dockerfile, docker-compose.yml
+.github/workflows/     # CI: make vet test lint build
 internal/
-  bot/                 # config, parser wiring, command dispatch, tunnel URL discovery
+  platform/config/     # all env vars → one typed, validated Config
+  platform/log/        # log/slog setup (LOG_FORMAT, LOG_LEVEL)
+  bot/                 # parser wiring, command dispatch, tunnel URL discovery
   tg/                  # Telegram Bot API client (send + long-poll + web_app buttons)
   subs/                # per-chat, per-parser subscriber registry (JSON-persisted)
   parser/              # Parser interface (Name/Run/Handle/StatusLine)
@@ -58,6 +62,20 @@ internal/
 First time: `cp .env.example .env` and fill in `TELEGRAM_BOT_TOKEN` (plus each
 parser's config). State lives in `data/` (`subscribers.json`,
 `gr_searches.json`).
+
+Config is read and validated once at startup; if anything is wrong (missing
+token, unparseable duration, …) the bot exits with one error listing every
+problem. Logs go to stderr via `log/slog`: `LOG_FORMAT=text|json` (default
+text), `LOG_LEVEL=debug|info|warn|error` (default info).
+
+### Development
+
+```sh
+make build          # → bin/jarvis
+make test vet lint  # lint needs golangci-lint v2
+make run            # go run ./cmd/jarvis (bare bot, no tunnel)
+make docker         # docker build -t jarvis-bot .
+```
 
 ### On this machine — `./run.sh`
 

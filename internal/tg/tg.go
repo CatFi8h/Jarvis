@@ -72,7 +72,7 @@ func (t *Telegram) SetMenuButton(btnText, webURL string) error {
 		OK          bool   `json:"ok"`
 		Description string `json:"description"`
 	}
-	json.NewDecoder(resp.Body).Decode(&out)
+	_ = json.NewDecoder(resp.Body).Decode(&out) // bad body → out.OK false → error below
 	if !out.OK {
 		return fmt.Errorf("setChatMenuButton: %s", out.Description)
 	}
@@ -125,7 +125,7 @@ func (t *Telegram) Listen(ctx context.Context, onCommand func(chatID, cmd, args 
 			OK     bool       `json:"ok"`
 			Result []tgUpdate `json:"result"`
 		}
-		json.NewDecoder(resp.Body).Decode(&payload)
+		_ = json.NewDecoder(resp.Body).Decode(&payload) // bad body → no updates this round
 		resp.Body.Close()
 		for _, up := range payload.Result {
 			offset = up.UpdateID + 1
