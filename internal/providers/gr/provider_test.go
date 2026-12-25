@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"jarvis-bot/internal/i18n"
 	"jarvis-bot/internal/watch"
 )
 
@@ -78,16 +79,21 @@ func TestPollAndMatch(t *testing.T) {
 
 	m := p.Match(wp, obs)
 	d := m.Details.(MatchDetails)
-	if !m.Available || d.Total != 3 || d.TrainNo != 804 || m.Summary != "AVAILABLE — 3 seats (Economy: 3 @ 35 GEL)" || m.Warning != "" {
+	if !m.Available || d.Total != 3 || d.TrainNo != 804 || m.EnglishSummary() != "AVAILABLE — 3 seats (Economy: 3 @ 35 GEL)" || m.Warning.Key != "" {
 		t.Fatalf("match %+v", m)
 	}
-	if txt := p.AlertText(7, wp, m); !strings.Contains(txt, "Search #7") || !strings.Contains(txt, "N804") || !strings.Contains(txt, "gr.com.ge/en/search") {
-		t.Fatalf("alert text %q", txt)
+	if !strings.Contains(m.Link, "gr.com.ge/en/search") {
+		t.Fatalf("link %q", m.Link)
+	}
+	for lang, want := range map[string]string{"en": "Search #7 — seats available!", "ru": "Поиск #7 — появились места!"} {
+		if txt := i18n.RenderHTML(lang, p.AlertMsg(7, wp, m)); !strings.Contains(txt, want) || !strings.Contains(txt, "N804") || !strings.Contains(txt, "Economy: 3 @ 35 GEL") {
+			t.Fatalf("%s alert %q", lang, txt)
+		}
 	}
 
 	missing, _ := p.ValidateParams(json.RawMessage(`{"from":"56014","to":"57151","date":"2026-08-19","train_no":"803"}`))
 	m = p.Match(missing, obs)
-	if m.Available || m.Warning == "" || !strings.Contains(m.Summary, "N803 is not in the results") {
+	if m.Available || m.Warning.Key != "gr.diag.missing" || !strings.Contains(m.EnglishSummary(), "N803 is not in the results") {
 		t.Fatalf("missing train match %+v", m)
 	}
 }

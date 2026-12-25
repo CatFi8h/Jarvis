@@ -9,6 +9,15 @@ import (
 	"context"
 )
 
+const clearBlockedBot = `-- name: ClearBlockedBot :exec
+UPDATE users SET blocked_bot_at = NULL WHERE id = $1
+`
+
+func (q *Queries) ClearBlockedBot(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, clearBlockedBot, id)
+	return err
+}
+
 const ensureUser = `-- name: EnsureUser :one
 INSERT INTO users (telegram_id)
 VALUES ($1)

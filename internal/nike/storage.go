@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 
+	"jarvis-bot/internal/i18n"
 	cfgpkg "jarvis-bot/internal/platform/config"
 	nikeprov "jarvis-bot/internal/providers/nike"
 	"jarvis-bot/internal/store"
@@ -44,7 +45,8 @@ type Store interface {
 // ChatWatch is the part of a chat's nike watch the commands show.
 type ChatWatch struct {
 	ID         int64
-	LastResult string
+	LastResult string   // English
+	ResultMsg  i18n.Msg // translatable (Key empty if not polled yet)
 }
 
 // SizesOf turns TARGET_SIZES into the params list (nil/empty = all).
@@ -164,5 +166,10 @@ func (d *DBStore) Watch(ctx context.Context, chatID string) (ChatWatch, bool, er
 	if err != nil || len(ws) == 0 {
 		return ChatWatch{}, false, err
 	}
-	return ChatWatch{ID: ws[0].ID, LastResult: ws[0].LastResultText()}, true, nil
+	cw := ChatWatch{ID: ws[0].ID, LastResult: ws[0].LastResultText()}
+	if k := ws[0].LastResultKey; k != nil {
+		cw.ResultMsg.Key = *k
+		_ = json.Unmarshal(ws[0].LastResultArgs, &cw.ResultMsg.Args)
+	}
+	return cw, true, nil
 }

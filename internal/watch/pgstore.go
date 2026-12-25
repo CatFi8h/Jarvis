@@ -2,9 +2,11 @@ package watch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
+	"jarvis-bot/internal/i18n"
 	"jarvis-bot/internal/store"
 )
 
@@ -22,9 +24,22 @@ func NewPGStore(w *store.Watches, p *store.Polls, n *store.Notifications) *PGSto
 
 var _ Store = (*PGStore)(nil)
 
+// resultMsg decodes watches.last_result_key/args.
+func resultMsg(w store.Watch) i18n.Msg {
+	if w.LastResultKey == nil {
+		return i18n.Msg{}
+	}
+	m := i18n.Msg{Key: *w.LastResultKey}
+	if len(w.LastResultArgs) > 0 {
+		_ = json.Unmarshal(w.LastResultArgs, &m.Args)
+	}
+	return m
+}
+
 func fromRow(x store.SchedulableWatch) Watch {
 	return Watch{
-		ID: x.ID, UserID: x.UserID, TelegramID: x.TelegramID, Provider: x.Provider,
+		LastResultMsg: resultMsg(x.Watch),
+		ID:            x.ID, UserID: x.UserID, TelegramID: x.TelegramID, Provider: x.Provider,
 		TargetKey: x.TargetKey, Params: x.Params, Muted: x.EffectiveMuted,
 		HeartbeatOff: x.EffectiveHeartbeatOff, Available: x.Available,
 		LastResult: x.LastResultText(), LastAlertAt: x.LastAlertAt, Warned: x.WarnedNotFound,
@@ -96,8 +111,8 @@ func (s *PGStore) InsertSnapshots(ctx context.Context, provider, target string, 
 	return s.polls.InsertSnapshots(ctx, provider, target, at, snaps)
 }
 
-func (s *PGStore) UpdateResult(ctx context.Context, id int64, summary string, available bool) error {
-	return s.watches.UpdateResult(ctx, id, summary, available)
+func (s *PGStore) UpdateResult(ctx context.Context, id int64, summary string, msg i18n.Msg, available bool) error {
+	return s.watches.UpdateResult(ctx, id, summary, msg.Key, msg.Args, available)
 }
 
 func (s *PGStore) SetLastAlert(ctx context.Context, id int64, at time.Time) error {
@@ -108,13 +123,16 @@ func (s *PGStore) SetWarned(ctx context.Context, id int64, warned bool) error {
 	return s.watches.SetWarned(ctx, id, warned)
 }
 
-// Notify queues a notification; payload = {"text": …, plus Data}.
+// Payload is the notifications.payload JSON: the message to render in the
+// recipient's language, and an optional link for a button.
+type Payload struct {
+	Msg  i18n.Msg `json:"msg"`
+	Link string   `json:"link,omitempty"`
+}
+
+// Notify queues a notification.
 func (s *PGStore) Notify(ctx context.Context, n Notification) error {
-	payload := map[string]any{"text": n.Text}
-	for k, v := range n.Data {
-		payload[k] = v
-	}
-	_, err := s.notes.Insert(ctx, n.UserID, n.WatchID, n.Kind, payload)
+	_, err := s.notes.Insert(ctx, n.UserID, n.WatchID, n.Kind, Payload{Msg: n.Msg, Link: n.Link})
 	return err
 }
 

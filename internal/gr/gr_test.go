@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"jarvis-bot/internal/i18n"
 	"jarvis-bot/internal/platform/config"
 	grprov "jarvis-bot/internal/providers/gr"
 	"jarvis-bot/internal/watch"
@@ -91,24 +92,24 @@ func TestCommandsAreChatScoped(t *testing.T) {
 	s2, _ := st.AddSearch(ctx, Search{ChatID: "2", FromCode: grprov.BatumiCode, ToCode: grprov.TbilisiCode, Date: "2030-01-03", TrainNum: "802"})
 	id := func(s Search) string { return strconv.FormatInt(s.ID, 10) }
 
-	if got := a.Handle("1", "cancel", id(s2)); !strings.Contains(got, "not found") {
+	if got := a.Handle("en", "1", "cancel", id(s2)); !strings.Contains(got, "not found") {
 		t.Errorf("chat 1 cancelling chat 2's search: %q", got)
 	}
-	if got := a.Handle("1", "check", id(s2)); !strings.Contains(got, "not found") {
+	if got := a.Handle("en", "1", "check", id(s2)); !strings.Contains(got, "not found") {
 		t.Errorf("chat 1 checking chat 2's search: %q", got)
 	}
-	if got := a.Handle("1", "list", ""); !strings.Contains(got, "#"+id(s1)) || strings.Contains(got, "#"+id(s2)) {
+	if got := a.Handle("en", "1", "list", ""); !strings.Contains(got, "#"+id(s1)) || strings.Contains(got, "#"+id(s2)) {
 		t.Errorf("chat 1 list: %q", got)
 	}
-	if got := a.Handle("1", "cancel", id(s1)); !strings.Contains(got, "cancelled") {
+	if got := a.Handle("en", "1", "cancel", id(s1)); !strings.Contains(got, "cancelled") {
 		t.Errorf("own cancel: %q", got)
 	}
-	if got := a.Handle("2", "cancel", "all"); !strings.Contains(got, "Cancelled 1") {
+	if got := a.Handle("en", "2", "cancel", "all"); !strings.Contains(got, "Cancelled 1") {
 		t.Errorf("cancel all: %q", got)
 	}
-	_ = a.Handle("1", "start", "")
-	_ = a.Handle("1", "stop", "")
-	_ = a.Handle("1", "heartbeat_off", "")
+	_ = a.Handle("en", "1", "start", "")
+	_ = a.Handle("en", "1", "stop", "")
+	_ = a.Handle("en", "1", "heartbeat_off", "")
 	if p, _ := st.Prefs(ctx, "1"); !p.Subscribed || !p.Muted || !p.HeartbeatOff {
 		t.Errorf("prefs after stop/heartbeat_off: %+v", p)
 	}
@@ -121,14 +122,14 @@ func TestSearchChecksOnceAndRenders(t *testing.T) {
 	}}
 	a, st := newTestApp(t, chk)
 	date := time.Now().AddDate(0, 0, 3).Format("2006-01-02")
-	got := a.Handle("5", "search", "tb "+date+" 804")
+	got := a.Handle("en", "5", "search", "tb "+date+" 804")
 	if !strings.Contains(got, "started") || !strings.Contains(got, "✅ 3 seats") || !strings.Contains(got, "every 1m0s") {
 		t.Fatalf("search reply %q", got)
 	}
 	if len(chk.checked) != 1 || len(chk.checked[0]) != 1 {
 		t.Fatalf("checks %v", chk.checked)
 	}
-	if got := a.Handle("5", "search", "tb "+date+" 804"); !strings.Contains(got, "already watch") {
+	if got := a.Handle("en", "5", "search", "tb "+date+" 804"); !strings.Contains(got, "already watch") {
 		t.Fatalf("duplicate: %q", got)
 	}
 	if p, _ := st.Prefs(context.Background(), "5"); !p.Subscribed {
@@ -136,9 +137,9 @@ func TestSearchChecksOnceAndRenders(t *testing.T) {
 	}
 
 	// /gr_check of all searches is one CheckNow call (the scheduler groups by target).
-	_ = a.Handle("5", "search", "tb "+date+" 17:10")
+	_ = a.Handle("en", "5", "search", "tb "+date+" 17:10")
 	chk.checked = nil
-	if got := a.Handle("5", "check", ""); strings.Count(got, "✅") != 2 {
+	if got := a.Handle("en", "5", "check", ""); strings.Count(got, "✅") != 2 {
 		t.Fatalf("check all: %q", got)
 	}
 	if len(chk.checked) != 1 || len(chk.checked[0]) != 2 {
@@ -146,7 +147,7 @@ func TestSearchChecksOnceAndRenders(t *testing.T) {
 	}
 
 	chk.err = errors.New("boom")
-	if got := a.Handle("5", "check", ""); !strings.Contains(got, "Check failed") {
+	if got := a.Handle("en", "5", "check", ""); !strings.Contains(got, "Check failed") {
 		t.Fatalf("check error: %q", got)
 	}
 }
@@ -171,9 +172,31 @@ func TestTrainsWatchedMark(t *testing.T) {
 
 func TestStatusLine(t *testing.T) {
 	a, _ := newTestApp(t, nil)
-	_ = a.Handle("9", "start", "")
-	got := a.StatusLine("9")
+	_ = a.Handle("en", "9", "start", "")
+	got := a.StatusLine("en", "9")
 	if !strings.Contains(got, "Polls: 7") || !strings.Contains(got, "alerts: on | heartbeat: on") {
 		t.Fatalf("status %q", got)
+	}
+}
+
+func TestRepliesInUserLanguage(t *testing.T) {
+	a, st := newTestApp(t, nil)
+	_, _ = st.AddSearch(context.Background(), Search{ChatID: "4", FromCode: grprov.TbilisiCode, ToCode: grprov.BatumiCode,
+		Date: "2030-01-02", TrainNum: "804", LastResultMsg: i18n.M("gr.result.sold_out")})
+	cases := map[string][]string{
+		"en": {"Your active searches (1):", "no seats (sold out)"},
+		"ru": {"Ваши активные поиски (1):", "мест нет (всё продано)"},
+		"ka": {"თქვენი აქტიური ძიებები (1):", "ადგილები არ არის (გაყიდულია)"},
+	}
+	for lang, want := range cases {
+		got := a.Handle(lang, "4", "list", "")
+		for _, w := range want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s list missing %q:\n%s", lang, w, got)
+			}
+		}
+	}
+	if got := a.Handle("ru", "4", "search", "tb 1999-01-01 804"); !strings.Contains(got, "уже прошла") {
+		t.Errorf("ru past date: %q", got)
 	}
 }

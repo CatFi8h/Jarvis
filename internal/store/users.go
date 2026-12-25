@@ -84,6 +84,16 @@ func (u *Users) MarkBlockedBot(ctx context.Context, id int64) error {
 	return u.q.MarkBlockedBot(ctx, id)
 }
 
+// Unblock clears blocked_bot_at and resumes the watches paused when the user
+// blocked the bot (they wrote to us again, so they unblocked it).
+func (u *Users) Unblock(ctx context.Context, id int64) error {
+	if err := u.q.ClearBlockedBot(ctx, id); err != nil {
+		return err
+	}
+	_, err := u.q.ResumeUserWatches(ctx, id)
+	return err
+}
+
 // SetGRSubscribed opts the user in to GR and unmutes alerts.
 func (u *Users) SetGRSubscribed(ctx context.Context, id int64) error {
 	return u.q.SetGRSubscribed(ctx, id)

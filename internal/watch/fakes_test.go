@@ -6,6 +6,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"jarvis-bot/internal/i18n"
 )
 
 // fakeProvider counts polls per target and returns scripted results.
@@ -45,9 +47,9 @@ func (f *fakeProvider) Match(p Params, o Observation) MatchResult {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.avail {
-		return MatchResult{Available: true, Summary: "available"}
+		return MatchResult{Available: true, Summary: "available", Msg: i18n.M("gr.result.sold_out")}
 	}
-	return MatchResult{Summary: "none"}
+	return MatchResult{Summary: "none", Msg: i18n.M("gr.result.sold_out")}
 }
 func (f *fakeProvider) count(key string) int {
 	f.mu.Lock()
@@ -125,8 +127,8 @@ func (s *fakeStore) update(id int64, fn func(*Watch)) {
 		}
 	}
 }
-func (s *fakeStore) UpdateResult(_ context.Context, id int64, sum string, avail bool) error {
-	s.update(id, func(w *Watch) { w.LastResult, w.Available = sum, avail })
+func (s *fakeStore) UpdateResult(_ context.Context, id int64, sum string, msg i18n.Msg, avail bool) error {
+	s.update(id, func(w *Watch) { w.LastResult, w.LastResultMsg, w.Available = sum, msg, avail })
 	return nil
 }
 func (s *fakeStore) SetLastAlert(_ context.Context, id int64, at time.Time) error {

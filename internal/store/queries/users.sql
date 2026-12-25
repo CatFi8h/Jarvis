@@ -56,3 +56,6 @@ INSERT INTO users (telegram_id, gr_subscribed, gr_muted, gr_heartbeat_off)
 VALUES (@telegram_id, @gr_subscribed, @gr_muted, @gr_heartbeat_off)
 ON CONFLICT (telegram_id) DO NOTHING
 RETURNING *;
+
+-- name: ClearBlockedBot :exec
+UPDATE users SET blocked_bot_at = NULL WHERE id = @id;

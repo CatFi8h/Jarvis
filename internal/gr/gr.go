@@ -6,7 +6,8 @@
 //
 // Every chat can run several concurrent searches (e.g. Tbilisi→Batumi 06:00 and
 // 08:00, plus Batumi→Tbilisi next day), each created with /gr_search or from the
-// Mini App and stored as a `watches` row.
+// Mini App and stored as a `watches` row. Replies are rendered in the caller's
+// language (internal/i18n).
 package gr
 
 import (
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"jarvis-bot/internal/i18n"
 	platformlog "jarvis-bot/internal/platform/log"
 	grprov "jarvis-bot/internal/providers/gr"
 	"jarvis-bot/internal/watch"
@@ -65,9 +67,29 @@ func opCtx() (context.Context, context.CancelFunc) {
 func logger() *slog.Logger { return platformlog.For(name) }
 
 // storageFailed logs a persistence error and returns the user-facing reply.
-func storageFailed(op string, err error) string {
+func storageFailed(lang, op string, err error) string {
 	logger().Error("storage error", "op", op, "err", err)
-	return "⚠️ Storage problem — please try again in a moment."
+	return i18n.T(lang, "storage_error")
+}
+
+// userError is an input problem with a translatable message; Error() is the
+// English text (used by the Mini App API).
+type userError struct{ msg i18n.Msg }
+
+func (e *userError) Error() string { return i18n.Render(i18n.Default, e.msg) }
+
+func userErr(key string, kv ...any) error { return &userError{i18n.M(key, kv...)} }
+
+// errText renders err in lang (translated when it's a userError).
+func errText(lang string, err error) string {
+	var ue *userError
+	if errors.As(err, &ue) {
+		return i18n.Render(lang, ue.msg)
+	}
+	if errors.Is(err, watch.ErrProviderPaused) {
+		return i18n.T(lang, "watch.paused")
+	}
+	return err.Error()
 }
 
 // Subscribe opts a chat in to GR (bootstrap via TELEGRAM_CHAT_ID).
@@ -94,10 +116,11 @@ func (a *App) checkSearches(list []Search) ([]Search, map[int64]watch.CheckResul
 	for i, s := range list {
 		if r, ok := res[s.ID]; ok {
 			if r.Err != nil {
-				s.LastResult = "fetch error: " + r.Err.Error()
+				s.LastResultMsg = i18n.M("watch.fetch_error", "error", r.Err.Error())
 			} else {
-				s.LastResult, s.Available = r.Match.Summary, r.Match.Available
+				s.LastResultMsg, s.Available = r.Match.Msg, r.Match.Available
 			}
+			s.LastResult = i18n.Render(i18n.Default, s.LastResultMsg)
 		}
 		out[i] = s
 	}
@@ -105,19 +128,20 @@ func (a *App) checkSearches(list []Search) ([]Search, map[int64]watch.CheckResul
 }
 
 // statusFor formats one search's check result as a reply line.
-func (a *App) statusFor(s Search, r watch.CheckResult) string {
+func (a *App) statusFor(lang string, s Search, r watch.CheckResult) string {
 	head := s.label()
 	if r.Err != nil {
-		return head + " — ⚠️ check failed: " + r.Err.Error()
+		return i18n.T(lang, "gr.st.failed", "head", head, "error", errText(lang, r.Err))
 	}
 	d, _ := r.Match.Details.(grprov.MatchDetails)
 	switch {
 	case !d.Found:
-		return head + " — ⚠️ " + d.Diag
+		return i18n.T(lang, "gr.st.diag", "head", head, "diag", d.Diag)
 	case r.Match.Available:
-		return head + fmt.Sprintf(" — ✅ %d seats (%s)\nBook: %s", d.Total, d.Breakdown, d.BookURL)
+		return i18n.T(lang, "gr.st.available", "head", head, "total", d.Total,
+			"breakdown", grprov.BreakdownArg(d.Breakdown), "url", d.BookURL)
 	default:
-		return head + " — no seats yet (sold out)"
+		return i18n.T(lang, "gr.st.sold_out", "head", head)
 	}
 }
 
@@ -128,15 +152,6 @@ func (a *App) interval() time.Duration {
 }
 
 // ────────────────────────────── commands ───────────────────────────────────
-
-const usage = "Usage:\n" +
-	"/gr_trains <tb|bt> <date> — list trains & seats (tb = Tbilisi→Batumi, bt = Batumi→Tbilisi; date = YYYY-MM-DD, today, tomorrow)\n" +
-	"/gr_search <tb|bt> <date> <HH:MM and/or train number> — start watching a train, e.g.\n" +
-	"   /gr_search tb 2026-08-20 06:00\n" +
-	"   /gr_search bt tomorrow 803\n" +
-	"/gr_list — your active searches\n" +
-	"/gr_cancel <id|all> — stop a search\n" +
-	"/gr_check [id] — check now"
 
 // parseDate accepts YYYY-MM-DD, "today", "tomorrow"; rejects past dates.
 func parseDate(tok string) (string, error) {
@@ -150,10 +165,10 @@ func parseDate(tok string) (string, error) {
 	}
 	d, err := time.Parse("2006-01-02", t)
 	if err != nil {
-		return "", fmt.Errorf("bad date %q — use YYYY-MM-DD, today or tomorrow", tok)
+		return "", userErr("gr.date_bad", "date", tok)
 	}
 	if d.Format("2006-01-02") < now.Format("2006-01-02") {
-		return "", fmt.Errorf("date %s is in the past", tok)
+		return "", userErr("gr.date_past", "date", tok)
 	}
 	return d.Format("2006-01-02"), nil
 }
@@ -171,54 +186,52 @@ func parseTarget(toks []string) (depTime, trainNum string, err error) {
 		case numTokRe.MatchString(lt):
 			trainNum = strings.TrimPrefix(lt, "n")
 		default:
-			return "", "", fmt.Errorf("can't understand %q — expected HH:MM or a train number", t)
+			return "", "", userErr("gr.target_bad", "token", t)
 		}
 	}
 	if depTime == "" && trainNum == "" {
-		return "", "", fmt.Errorf("give a departure time (HH:MM) and/or a train number")
+		return "", "", userErr("gr.target_missing")
 	}
 	return depTime, trainNum, nil
 }
 
-// Handle processes /gr_<action> commands for one chat.
-func (a *App) Handle(chatID, action, args string) string {
+// Handle processes /gr_<action> commands for one chat, replying in lang.
+func (a *App) Handle(lang, chatID, action, args string) string {
+	t := func(key string, kv ...any) string { return i18n.T(lang, key, kv...) }
+	usage := t("gr.usage")
 	// pref runs a preference change and returns reply, or the storage error.
 	pref := func(op string, fn func(context.Context) error, reply string) string {
 		ctx, cancel := opCtx()
 		defer cancel()
 		if err := fn(ctx); err != nil {
-			return storageFailed(op, err)
+			return storageFailed(lang, op, err)
 		}
 		return reply
 	}
 	switch action {
 	case "start":
 		return pref("subscribe", func(ctx context.Context) error { return a.store.Subscribe(ctx, chatID) },
-			"🚆 Subscribed to GR (Georgian Railway) alerts.\n\n"+usage)
+			t("gr.subscribed", "usage", usage))
 	case "stop":
-		return pref("mute", func(ctx context.Context) error { return a.store.SetMuted(ctx, chatID, true) },
-			"🔕 GR seat alerts paused for this chat (searches keep running). /gr_continue to resume.")
+		return pref("mute", func(ctx context.Context) error { return a.store.SetMuted(ctx, chatID, true) }, t("gr.muted"))
 	case "continue":
-		return pref("unmute", func(ctx context.Context) error { return a.store.SetMuted(ctx, chatID, false) },
-			"🔔 GR seat alerts resumed.")
+		return pref("unmute", func(ctx context.Context) error { return a.store.SetMuted(ctx, chatID, false) }, t("gr.unmuted"))
 	case "heartbeat_off":
-		return pref("heartbeat off", func(ctx context.Context) error { return a.store.SetHeartbeatOff(ctx, chatID, true) },
-			"⏱🚫 GR heartbeat off for this chat. (/gr_heartbeat_on to re-enable)")
+		return pref("heartbeat off", func(ctx context.Context) error { return a.store.SetHeartbeatOff(ctx, chatID, true) }, t("gr.heartbeat_off"))
 	case "heartbeat_on":
-		return pref("heartbeat on", func(ctx context.Context) error { return a.store.SetHeartbeatOff(ctx, chatID, false) },
-			"⏱ GR heartbeat on for this chat.")
+		return pref("heartbeat on", func(ctx context.Context) error { return a.store.SetHeartbeatOff(ctx, chatID, false) }, t("gr.heartbeat_on"))
 	case "trains":
-		return a.handleTrains(chatID, args)
+		return a.handleTrains(lang, chatID, args)
 	case "search", "add":
-		return a.handleSearch(chatID, args)
+		return a.handleSearch(lang, chatID, args)
 	case "list":
-		return a.handleList(chatID)
+		return a.handleList(lang, chatID)
 	case "cancel", "del", "delete":
-		return a.handleCancel(chatID, args)
+		return a.handleCancel(lang, chatID, args)
 	case "check":
-		return a.handleCheck(chatID, args)
+		return a.handleCheck(lang, chatID, args)
 	case "status":
-		return a.StatusLine(chatID)
+		return a.StatusLine(lang, chatID)
 	default:
 		return ""
 	}
@@ -226,169 +239,170 @@ func (a *App) Handle(chatID, action, args string) string {
 
 // handleTrains lists the scheduled trains for a direction+date (full timetable
 // from schedules/core, seats merged in from ticket-search where known).
-func (a *App) handleTrains(chatID, args string) string {
+func (a *App) handleTrains(lang, chatID, args string) string {
+	t := func(key string, kv ...any) string { return i18n.T(lang, key, kv...) }
 	toks := strings.Fields(args)
 	if len(toks) < 2 {
-		return "⚠️ " + usage
+		return t("gr.bad_usage", "usage", t("gr.usage"))
 	}
 	from, to, ok := grprov.ParseDirection(toks[0])
 	if !ok {
-		return "⚠️ Bad direction — use tb (Tbilisi→Batumi) or bt (Batumi→Tbilisi)."
+		return t("gr.bad_direction")
 	}
 	date, err := parseDate(toks[1])
 	if err != nil {
-		return "⚠️ " + err.Error()
+		return t("gr.error", "error", errText(lang, err))
 	}
 	trains, err := a.trains(chatID, from, to, date)
 	if err != nil {
-		return "⚠️ " + err.Error()
+		return t("gr.error", "error", errText(lang, err))
 	}
+	route := grprov.RouteLabel(from, to)
 	if len(trains) == 0 {
-		return fmt.Sprintf("No trains returned for %s on %s.", grprov.RouteLabel(from, to), date)
+		return t("gr.no_trains", "route", route, "date", date)
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "🚆 %s on %s:\n", grprov.RouteLabel(from, to), date)
+	sb.WriteString(t("gr.trains.header", "route", route, "date", date) + "\n")
 	for i := range trains {
-		t := &trains[i]
+		tr := &trains[i]
 		var seats string
 		switch {
-		case !t.SeatsKnown:
-			seats = "seats unknown (sales may not be open)"
-		case t.TotalSeats > 0:
-			parts := make([]string, 0, len(t.Classes))
-			for _, c := range t.Classes {
+		case !tr.SeatsKnown:
+			seats = t("gr.trains.seats_unknown")
+		case tr.TotalSeats > 0:
+			parts := make([]string, 0, len(tr.Classes))
+			for _, c := range tr.Classes {
 				parts = append(parts, fmt.Sprintf("%s: %d @ %g %s", c.Name, c.Seats, c.Price, c.Currency))
 			}
-			seats = fmt.Sprintf("%d seats (%s)", t.TotalSeats, strings.Join(parts, ", "))
+			seats = t("gr.trains.seats", "total", tr.TotalSeats, "classes", strings.Join(parts, ", "))
 		default:
-			seats = "sold out"
+			seats = t("gr.trains.sold_out")
 		}
-		arrive := ""
-		if t.ArrTime != "" {
-			arrive = " → " + t.ArrTime
+		arrive, origin, watched := "", "", ""
+		if tr.ArrTime != "" {
+			arrive = t("gr.trains.arrive", "time", tr.ArrTime)
 		}
-		origin := ""
-		if t.Origin != "" {
-			origin = " (from " + t.Origin + ")"
+		if tr.Origin != "" {
+			origin = t("gr.trains.origin", "origin", tr.Origin)
 		}
-		watched := ""
-		if t.Watched {
+		if tr.Watched {
 			watched = " 👁"
 		}
-		fmt.Fprintf(&sb, "N%d @ %s%s%s — %s%s\n", t.Number, t.DepTime, arrive, origin, seats, watched)
+		sb.WriteString(t("gr.trains.line", "train", tr.Number, "time", tr.DepTime, "arrive", arrive,
+			"origin", origin, "seats", seats, "watched", watched) + "\n")
 	}
-	sb.WriteString("\nStart watching one: /gr_search " + grprov.DirToken(from) + " " + date + " <HH:MM or train number>")
+	sb.WriteString("\n" + t("gr.trains.footer", "dir", grprov.DirToken(from), "date", date))
 	return sb.String()
 }
 
 // handleSearch creates a new search for this chat and checks it immediately.
-func (a *App) handleSearch(chatID, args string) string {
+func (a *App) handleSearch(lang, chatID, args string) string {
+	t := func(key string, kv ...any) string { return i18n.T(lang, key, kv...) }
 	toks := strings.Fields(args)
 	if len(toks) < 3 {
-		return "⚠️ " + usage
+		return t("gr.bad_usage", "usage", t("gr.usage"))
 	}
 	from, to, ok := grprov.ParseDirection(toks[0])
 	if !ok {
-		return "⚠️ Bad direction — use tb (Tbilisi→Batumi) or bt (Batumi→Tbilisi)."
+		return t("gr.bad_direction")
 	}
 	date, err := parseDate(toks[1])
 	if err != nil {
-		return "⚠️ " + err.Error()
+		return t("gr.error", "error", errText(lang, err))
 	}
 	depTime, trainNum, err := parseTarget(toks[2:])
 	if err != nil {
-		return "⚠️ " + err.Error()
+		return t("gr.error", "error", errText(lang, err))
 	}
 
 	s, dup, err := a.addSearch(chatID, from, to, date, depTime, trainNum)
 	switch {
 	case errors.Is(err, errLimit):
-		return fmt.Sprintf("⚠️ Limit of %d active searches per chat reached. /gr_cancel one first.", maxSearchesPerChat)
+		return t("gr.limit", "max", maxSearchesPerChat)
 	case err != nil:
-		return storageFailed("add search", err)
+		return storageFailed(lang, "add search", err)
 	case dup:
-		return fmt.Sprintf("You already watch this train — search #%d.", s.ID)
+		return t("gr.duplicate", "id", s.ID)
 	}
 
 	// Immediate first check so the user sees the current state.
 	var now string
 	if _, res, err := a.checkSearches([]Search{s}); err != nil {
-		now = "⚠️ check failed: " + err.Error()
+		now = t("gr.st.failed", "head", s.label(), "error", errText(lang, err))
 	} else {
-		now = a.statusFor(s, res[s.ID])
+		now = a.statusFor(lang, s, res[s.ID])
 	}
-	return fmt.Sprintf("🔍 Search #%d started: %s %s %s, checking every %s.\n\nRight now: %s",
-		s.ID, grprov.RouteLabel(from, to), date, s.targetShort(), a.interval(), now)
+	return t("gr.started", "id", s.ID, "route", grprov.RouteLabel(from, to), "date", date,
+		"target", s.targetShort(), "interval", a.interval(), "now", now)
 }
 
-func (a *App) handleList(chatID string) string {
+func (a *App) handleList(lang, chatID string) string {
+	t := func(key string, kv ...any) string { return i18n.T(lang, key, kv...) }
 	ctx, cancel := opCtx()
 	defer cancel()
 	list, err := a.store.ChatSearches(ctx, chatID)
 	if err != nil {
-		return storageFailed("list searches", err)
+		return storageFailed(lang, "list searches", err)
 	}
 	if len(list) == 0 {
-		return "No active searches. Start one:\n\n" + usage
+		return t("gr.list.empty", "usage", t("gr.usage"))
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Your active searches (%d):\n", len(list))
+	sb.WriteString(t("gr.list.header", "n", len(list)) + "\n")
 	for i := range list {
 		s := &list[i]
-		res := s.LastResult
-		if res == "" {
-			res = "not checked yet"
-		}
-		fmt.Fprintf(&sb, "%s — %s\n", s.label(), res)
+		sb.WriteString(t("gr.list.line", "label", s.label(), "result", s.resultText(lang)) + "\n")
 	}
-	sb.WriteString("\n/gr_cancel <id> to stop one, /gr_check <id> to check now")
+	sb.WriteString("\n" + t("gr.list.footer"))
 	return sb.String()
 }
 
-func (a *App) handleCancel(chatID, args string) string {
+func (a *App) handleCancel(lang, chatID, args string) string {
+	t := func(key string, kv ...any) string { return i18n.T(lang, key, kv...) }
 	arg := strings.ToLower(strings.TrimSpace(args))
 	if arg == "" {
-		return "⚠️ Usage: /gr_cancel <id|all> — see ids in /gr_list"
+		return t("gr.cancel.usage")
 	}
 	ctx, cancel := opCtx()
 	defer cancel()
 	if arg == "all" {
 		n, err := a.store.CancelAllSearches(ctx, chatID)
 		if err != nil {
-			return storageFailed("cancel all", err)
+			return storageFailed(lang, "cancel all", err)
 		}
 		if n == 0 {
-			return "No active searches to cancel."
+			return t("gr.cancel.none")
 		}
-		return fmt.Sprintf("🗑 Cancelled %d search(es).", n)
+		return t("gr.cancel.all", "n", n)
 	}
 	id, err := strconv.ParseInt(strings.TrimPrefix(arg, "#"), 10, 64)
 	if err != nil {
-		return "⚠️ Bad id — use a number from /gr_list, or 'all'."
+		return t("gr.cancel.bad_id")
 	}
 	s, ok, err := a.store.CancelSearch(ctx, chatID, id)
 	if err != nil {
-		return storageFailed("cancel", err)
+		return storageFailed(lang, "cancel", err)
 	}
 	if !ok {
-		return fmt.Sprintf("Search #%d not found among your searches. /gr_list to see them.", id)
+		return t("gr.cancel.not_found", "id", id)
 	}
-	return fmt.Sprintf("🗑 Search #%d (%s %s %s) cancelled.", s.ID, grprov.RouteLabel(s.FromCode, s.ToCode), s.Date, s.targetShort())
+	return t("gr.cancel.done", "id", s.ID, "route", grprov.RouteLabel(s.FromCode, s.ToCode), "date", s.Date, "target", s.targetShort())
 }
 
 // handleCheck polls now: one search by id, or all of this chat's searches
 // (one request per route+date).
-func (a *App) handleCheck(chatID, args string) string {
+func (a *App) handleCheck(lang, chatID, args string) string {
+	t := func(key string, kv ...any) string { return i18n.T(lang, key, kv...) }
 	ctx, cancel := opCtx()
 	list, err := a.store.ChatSearches(ctx, chatID)
 	cancel()
 	if err != nil {
-		return storageFailed("list searches", err)
+		return storageFailed(lang, "list searches", err)
 	}
 	if arg := strings.TrimSpace(args); arg != "" {
 		id, err := strconv.ParseInt(strings.TrimPrefix(arg, "#"), 10, 64)
 		if err != nil {
-			return "⚠️ Bad id — use a number from /gr_list."
+			return t("gr.check.bad_id")
 		}
 		var one []Search
 		for _, s := range list {
@@ -397,66 +411,61 @@ func (a *App) handleCheck(chatID, args string) string {
 			}
 		}
 		if len(one) == 0 {
-			return fmt.Sprintf("Search #%d not found among your searches.", id)
+			return t("gr.check.not_found", "id", id)
 		}
 		list = one
 	}
 	if len(list) == 0 {
-		return "No active searches to check. Start one:\n\n" + usage
+		return t("gr.check.none", "usage", t("gr.usage"))
 	}
 	_, res, err := a.checkSearches(list)
 	if err != nil {
-		return "⚠️ Check failed: " + err.Error()
+		return t("gr.check.error", "error", errText(lang, err))
 	}
 	var sb strings.Builder
-	sb.WriteString("Checked now:\n")
+	sb.WriteString(t("gr.check.header") + "\n")
 	for _, s := range list {
-		sb.WriteString(a.statusFor(s, res[s.ID]) + "\n")
+		sb.WriteString(a.statusFor(lang, s, res[s.ID]) + "\n")
 	}
 	return strings.TrimSpace(sb.String())
 }
 
-// StatusLine reports the GR state for a chat.
-func (a *App) StatusLine(chatID string) string {
+// StatusLine reports the GR state for a chat, in lang.
+func (a *App) StatusLine(lang, chatID string) string {
+	t := func(key string, kv ...any) string { return i18n.T(lang, key, kv...) }
 	ps, _ := a.check.State(name)
-	when := "never"
+	when := t("never")
 	if !ps.LastPoll.IsZero() {
-		when = ps.LastPoll.Format("15:04:05") + fmt.Sprintf(" (%s ago)", time.Since(ps.LastPoll).Round(time.Second))
+		when = t("ago", "time", ps.LastPoll.Format("15:04:05"), "ago", time.Since(ps.LastPoll).Round(time.Second))
 	}
 	ctx, cancel := opCtx()
 	defer cancel()
 	p, err := a.store.Prefs(ctx, chatID)
 	if err != nil {
-		return storageFailed("prefs", err)
+		return storageFailed(lang, "prefs", err)
 	}
 	list, err := a.store.ChatSearches(ctx, chatID)
 	if err != nil {
-		return storageFailed("list searches", err)
+		return storageFailed(lang, "list searches", err)
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "🚆 GR — %d active search(es), poll every %s\nPolls: %d\nLast: %s\n",
-		len(list), a.check.Interval(ctx, name), ps.Polls, when)
+	sb.WriteString(t("gr.status.head", "n", len(list), "interval", a.check.Interval(ctx, name), "polls", ps.Polls, "last", when) + "\n")
 	if ps.Breaker == watch.BreakerOpen {
-		fmt.Fprintf(&sb, "⚠️ gr.com.ge polling paused after repeated failures until %s\n", ps.OpenUntil.Format("15:04"))
+		sb.WriteString(t("gr.status.paused", "until", ps.OpenUntil.Format("15:04")) + "\n")
 	}
 	for i := range list {
 		s := &list[i]
-		res := s.LastResult
-		if res == "" {
-			res = "not checked yet"
+		sb.WriteString(t("gr.list.line", "label", s.label(), "result", s.resultText(lang)) + "\n")
+	}
+	onoff := func(on bool) string {
+		if on {
+			return t("on")
 		}
-		fmt.Fprintf(&sb, "%s — %s\n", s.label(), res)
+		return t("off")
 	}
-	fmt.Fprintf(&sb, "Your subscription: %s | alerts: %s | heartbeat: %s",
-		onoff(p.Subscribed), onoff(p.Subscribed && !p.Muted), onoff(p.Subscribed && !p.HeartbeatOff))
+	sb.WriteString(t("gr.status.prefs", "sub", onoff(p.Subscribed), "alerts", onoff(p.Subscribed && !p.Muted),
+		"hb", onoff(p.Subscribed && !p.HeartbeatOff)))
 	return sb.String()
-}
-
-func onoff(on bool) string {
-	if on {
-		return "on"
-	}
-	return "off"
 }
 
 // errLimit means the chat already runs maxSearchesPerChat searches.

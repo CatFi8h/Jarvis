@@ -8,7 +8,106 @@ package storedb
 import (
 	"context"
 	"encoding/json"
+	"time"
 )
+
+const claimDueNotifications = `-- name: ClaimDueNotifications :many
+SELECT n.id, n.user_id, n.watch_id, n.kind, n.payload, n.attempts, u.telegram_id, u.lang
+FROM notifications n JOIN users u ON u.id = n.user_id
+WHERE n.status = 'pending' AND n.next_attempt_at <= now()
+ORDER BY n.id
+LIMIT $1
+FOR UPDATE OF n SKIP LOCKED
+`
+
+type ClaimDueNotificationsRow struct {
+	ID         int64           `json:"id"`
+	UserID     int64           `json:"user_id"`
+	WatchID    *int64          `json:"watch_id"`
+	Kind       string          `json:"kind"`
+	Payload    json.RawMessage `json:"payload"`
+	Attempts   int32           `json:"attempts"`
+	TelegramID int64           `json:"telegram_id"`
+	Lang       string          `json:"lang"`
+}
+
+// Locks up to @lim due pending rows for this transaction; concurrent senders
+// skip them (SKIP LOCKED) instead of waiting.
+func (q *Queries) ClaimDueNotifications(ctx context.Context, lim int32) ([]ClaimDueNotificationsRow, error) {
+	rows, err := q.db.Query(ctx, claimDueNotifications, lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimDueNotificationsRow{}
+	for rows.Next() {
+		var i ClaimDueNotificationsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.WatchID,
+			&i.Kind,
+			&i.Payload,
+			&i.Attempts,
+			&i.TelegramID,
+			&i.Lang,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countNotificationsByStatus = `-- name: CountNotificationsByStatus :one
+SELECT count(*) FROM notifications WHERE status = $1
+`
+
+func (q *Queries) CountNotificationsByStatus(ctx context.Context, status string) (int64, error) {
+	row := q.db.QueryRow(ctx, countNotificationsByStatus, status)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const deferNotification = `-- name: DeferNotification :exec
+UPDATE notifications SET next_attempt_at = $1 WHERE id = $2
+`
+
+type DeferNotificationParams struct {
+	NextAttemptAt time.Time `json:"next_attempt_at"`
+	ID            int64     `json:"id"`
+}
+
+// Not attempted (rate limit): try again at @next_attempt_at, attempts unchanged.
+func (q *Queries) DeferNotification(ctx context.Context, arg DeferNotificationParams) error {
+	_, err := q.db.Exec(ctx, deferNotification, arg.NextAttemptAt, arg.ID)
+	return err
+}
+
+const failNotification = `-- name: FailNotification :exec
+UPDATE notifications SET status = 'failed', attempts = attempts + 1 WHERE id = $1
+`
+
+func (q *Queries) FailNotification(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, failNotification, id)
+	return err
+}
+
+const failUserPendingNotifications = `-- name: FailUserPendingNotifications :execrows
+UPDATE notifications SET status = 'failed' WHERE user_id = $1 AND status = 'pending'
+`
+
+func (q *Queries) FailUserPendingNotifications(ctx context.Context, userID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, failUserPendingNotifications, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
 
 const insertNotification = `-- name: InsertNotification :one
 INSERT INTO notifications (user_id, watch_id, kind, payload)
@@ -35,75 +134,32 @@ func (q *Queries) InsertNotification(ctx context.Context, arg InsertNotification
 	return id, err
 }
 
-const listPendingNotifications = `-- name: ListPendingNotifications :many
-SELECT n.id, n.user_id, n.watch_id, n.kind, n.payload, n.attempts, u.telegram_id
-FROM notifications n JOIN users u ON u.id = n.user_id
-WHERE n.status = 'pending'
-ORDER BY n.id
-LIMIT $1
-`
-
-type ListPendingNotificationsRow struct {
-	ID         int64           `json:"id"`
-	UserID     int64           `json:"user_id"`
-	WatchID    *int64          `json:"watch_id"`
-	Kind       string          `json:"kind"`
-	Payload    json.RawMessage `json:"payload"`
-	Attempts   int32           `json:"attempts"`
-	TelegramID int64           `json:"telegram_id"`
-}
-
-func (q *Queries) ListPendingNotifications(ctx context.Context, lim int32) ([]ListPendingNotificationsRow, error) {
-	rows, err := q.db.Query(ctx, listPendingNotifications, lim)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListPendingNotificationsRow{}
-	for rows.Next() {
-		var i ListPendingNotificationsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.UserID,
-			&i.WatchID,
-			&i.Kind,
-			&i.Payload,
-			&i.Attempts,
-			&i.TelegramID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const markNotificationAttempt = `-- name: MarkNotificationAttempt :exec
-UPDATE notifications
-SET attempts = attempts + 1,
-    status = CASE WHEN attempts + 1 >= $1::int THEN 'failed' ELSE 'pending' END
-WHERE id = $2
-`
-
-type MarkNotificationAttemptParams struct {
-	MaxAttempts int32 `json:"max_attempts"`
-	ID          int64 `json:"id"`
-}
-
-// A failed send: count it, and give up (status failed) after @max_attempts.
-func (q *Queries) MarkNotificationAttempt(ctx context.Context, arg MarkNotificationAttemptParams) error {
-	_, err := q.db.Exec(ctx, markNotificationAttempt, arg.MaxAttempts, arg.ID)
-	return err
-}
-
 const markNotificationSent = `-- name: MarkNotificationSent :exec
 UPDATE notifications SET status = 'sent', sent_at = now(), attempts = attempts + 1 WHERE id = $1
 `
 
 func (q *Queries) MarkNotificationSent(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, markNotificationSent, id)
+	return err
+}
+
+const retryNotification = `-- name: RetryNotification :exec
+UPDATE notifications
+SET attempts = attempts + 1,
+    next_attempt_at = $1,
+    status = CASE WHEN attempts + 1 >= $2::int THEN 'failed' ELSE 'pending' END
+WHERE id = $3
+`
+
+type RetryNotificationParams struct {
+	NextAttemptAt time.Time `json:"next_attempt_at"`
+	MaxAttempts   int32     `json:"max_attempts"`
+	ID            int64     `json:"id"`
+}
+
+// A failed attempt: count it and retry at @next_attempt_at, or give up
+// (failed) after @max_attempts.
+func (q *Queries) RetryNotification(ctx context.Context, arg RetryNotificationParams) error {
+	_, err := q.db.Exec(ctx, retryNotification, arg.NextAttemptAt, arg.MaxAttempts, arg.ID)
 	return err
 }

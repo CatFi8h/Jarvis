@@ -4,8 +4,13 @@ One Telegram bot, several watch providers. One scheduler polls every watched
 target (a route+date, a product) once per interval no matter how many people
 watch it, stays polite to the upstream site (rate limit, jitter, backoff,
 circuit breaker), records every poll and seat change, and queues alerts for the
-owners. Each provider has its own chat commands. All state (chats, watches,
-polls, settings) lives in Postgres.
+owners; alerts arrive with 🎟 Book / ⏹ Stop / 📱 Open app buttons. The bot
+speaks English, Russian and Georgian (`/lang`). Each provider has its own chat
+commands. All state (chats, watches, polls, settings) lives in Postgres.
+
+You can run two instances against one database (e.g. during a redeploy): only
+the one holding the leader lock talks to Telegram and polls; the other stands
+by and takes over within ~10 s.
 
 ## Providers
 
@@ -55,7 +60,8 @@ internal/
   watch/               # Provider interface + scheduler (dedup, rate limit, breaker, snapshots, alerts)
   providers/gr/        # gr.com.ge provider (requests, parsing, matching, train lists)
   providers/nike/      # Nike provider
-  notify/              # sends queued notifications (temporary direct sender)
+  notify/              # outbox sender: rate limits, retries, blocked users, buttons
+  i18n/                # en / ru / ka message catalogs
   tg/                  # Telegram Bot API client (send + long-poll + web_app buttons)
   importjson/          # one-time import of the old subscribers.json / gr_searches.json
   nike/                # /nike_* commands
@@ -173,7 +179,9 @@ docker compose exec postgres psql -U jarvis -c "UPDATE app_settings SET value='\
 
 ## Telegram commands
 
-- `/start`, `/help` — list providers and their commands
+- `/start` — welcome + "Open app" button
+- `/help` — list providers and their commands
+- `/lang [en|ru|ka]` — change language (no argument: buttons)
 - `/status` — state of everything you watch
 - Per provider (`nike`, `gr`):
   - `/<provider>_start` — subscribe and show current state

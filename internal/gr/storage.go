@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"time"
 
+	"jarvis-bot/internal/i18n"
 	grprov "jarvis-bot/internal/providers/gr"
 	"jarvis-bot/internal/store"
 )
@@ -36,11 +37,12 @@ type Search struct {
 	DepTime  string // HH:MM, normalized
 	TrainNum string // e.g. "803"
 
-	CreatedAt  time.Time
-	LastAlert  time.Time
-	Warned     bool // one-time "train not found" warning sent
-	LastResult string
-	Available  bool
+	CreatedAt     time.Time
+	LastAlert     time.Time
+	Warned        bool     // one-time "train not found" warning sent
+	LastResult    string   // English text (admin/logs)
+	LastResultMsg i18n.Msg // translatable; Key empty for rows written before T05
+	Available     bool
 }
 
 // Prefs are a chat's GR preferences.
@@ -65,6 +67,29 @@ type Store interface {
 	Subscribe(ctx context.Context, chatID string) error
 	SetMuted(ctx context.Context, chatID string, muted bool) error
 	SetHeartbeatOff(ctx context.Context, chatID string, off bool) error
+}
+
+// lastResultMsg decodes watches.last_result_key/args.
+func lastResultMsg(w store.Watch) i18n.Msg {
+	if w.LastResultKey == nil {
+		return i18n.Msg{}
+	}
+	m := i18n.Msg{Key: *w.LastResultKey}
+	if len(w.LastResultArgs) > 0 {
+		_ = json.Unmarshal(w.LastResultArgs, &m.Args)
+	}
+	return m
+}
+
+// resultText renders the latest result in lang ("not checked yet" if none).
+func (s *Search) resultText(lang string) string {
+	switch {
+	case s.LastResultMsg.Key != "":
+		return i18n.Render(lang, s.LastResultMsg)
+	case s.LastResult != "":
+		return s.LastResult
+	}
+	return i18n.T(lang, "not_checked")
 }
 
 // ParamsOf returns the watches.params JSON for s.
@@ -132,17 +157,18 @@ func SearchFromWatch(w store.Watch) (Search, error) {
 		return Search{}, fmt.Errorf("watch %d: bad params: %w", w.ID, err)
 	}
 	s := Search{
-		ID:         w.ID,
-		ChatID:     strconv.FormatInt(w.TelegramID, 10),
-		FromCode:   p.From,
-		ToCode:     p.To,
-		Date:       p.Date,
-		DepTime:    p.DepTime,
-		TrainNum:   p.TrainNo,
-		CreatedAt:  w.CreatedAt,
-		Warned:     w.WarnedNotFound,
-		LastResult: w.LastResultText(),
-		Available:  w.Available,
+		ID:            w.ID,
+		ChatID:        strconv.FormatInt(w.TelegramID, 10),
+		FromCode:      p.From,
+		ToCode:        p.To,
+		Date:          p.Date,
+		DepTime:       p.DepTime,
+		TrainNum:      p.TrainNo,
+		CreatedAt:     w.CreatedAt,
+		Warned:        w.WarnedNotFound,
+		LastResult:    w.LastResultText(),
+		LastResultMsg: lastResultMsg(w),
+		Available:     w.Available,
 	}
 	if w.LastAlertAt != nil {
 		s.LastAlert = *w.LastAlertAt

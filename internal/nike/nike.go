@@ -8,11 +8,11 @@ package nike
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
 
+	"jarvis-bot/internal/i18n"
 	cfgpkg "jarvis-bot/internal/platform/config"
 	platformlog "jarvis-bot/internal/platform/log"
 	nikeprov "jarvis-bot/internal/providers/nike"
@@ -60,9 +60,8 @@ func New(cfg cfgpkg.Nike, st Store, check Checker) (*App, error) {
 func (a *App) Name() string { return name }
 
 const (
-	storeTimeout    = 10 * time.Second
-	checkTimeout    = 60 * time.Second
-	storageErrReply = "⚠️ Storage problem — please try again in a moment."
+	storeTimeout = 10 * time.Second
+	checkTimeout = 60 * time.Second
 )
 
 func logger() *slog.Logger { return platformlog.For(name) }
@@ -74,80 +73,83 @@ func (a *App) Subscribe(chatID string) error {
 	return a.store.Subscribe(ctx, chatID)
 }
 
-func (a *App) sizesLabel() string {
+func (a *App) sizesLabel(lang string) string {
 	if a.cfg.TargetSizes == nil {
-		return "all"
+		return i18n.T(lang, "nike.all_sizes")
 	}
 	return strings.Join(SizesOf(a.cfg), ", ")
 }
 
-// check polls the chat's watch now and renders the watched sizes.
-func (a *App) checkChat(chatID string) string {
+// checkChat polls the chat's watch now and renders the watched sizes.
+func (a *App) checkChat(lang, chatID string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
 	w, ok, err := a.store.Watch(ctx, chatID)
 	if err != nil {
 		logger().Error("storage error", "op", "watch", "err", err)
-		return storageErrReply
+		return i18n.T(lang, "storage_error")
 	}
 	if !ok {
-		return "Not subscribed — send /nike_start first."
+		return i18n.T(lang, "nike.not_subscribed")
 	}
 	res, err := a.check.CheckNow(ctx, w.ID)
 	if err != nil {
-		return "⚠️ nike check failed: " + err.Error()
+		return i18n.T(lang, "nike.check_failed", "error", err.Error())
 	}
 	r := res[w.ID]
 	if r.Err != nil {
-		return "⚠️ nike check failed: " + r.Err.Error()
+		return i18n.T(lang, "nike.check_failed", "error", r.Err.Error())
 	}
 	sizes, _ := r.Match.Details.([]nikeprov.SizeStatus)
 	pr, _ := r.Params.(*nikeprov.Params)
 	if pr == nil {
-		return r.Match.Summary
+		return i18n.Render(lang, r.Match.Msg)
 	}
-	return nikeprov.Summarize(pr, sizes)
+	if s := nikeprov.Summarize(pr, sizes); s != "" {
+		return s
+	}
+	return i18n.T(lang, "nike.none_watched")
 }
 
-// Handle processes /nike_<action> commands for one chat.
-func (a *App) Handle(chatID, action, args string) string {
+// Handle processes /nike_<action> commands for one chat, replying in lang.
+func (a *App) Handle(lang, chatID, action, args string) string {
 	switch action {
 	case "start":
 		if err := a.Subscribe(chatID); err != nil {
 			logger().Error("storage error", "op", "subscribe", "err", err)
-			return storageErrReply
+			return i18n.T(lang, "storage_error")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
 		iv := a.check.Interval(ctx, name)
 		cancel()
-		return fmt.Sprintf("👟 Subscribed to Nike. Watching %s (sizes: %s) every %s.\nCurrent stock:\n%s",
-			a.cfg.StyleColor, a.sizesLabel(), iv, a.checkChat(chatID))
+		return i18n.T(lang, "nike.subscribed", "style", a.cfg.StyleColor, "sizes", a.sizesLabel(lang),
+			"interval", iv, "stock", a.checkChat(lang, chatID))
 	case "stop", "continue":
 		ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
 		defer cancel()
 		if err := a.store.SetMuted(ctx, chatID, action == "stop"); err != nil {
 			logger().Error("storage error", "op", "mute", "err", err)
-			return storageErrReply
+			return i18n.T(lang, "storage_error")
 		}
 		if action == "stop" {
-			return "🔕 Nike alerts paused for this chat. Send /nike_continue to resume."
+			return i18n.T(lang, "nike.muted")
 		}
-		return "🔔 Nike alerts resumed."
+		return i18n.T(lang, "nike.unmuted")
 	case "status":
-		return a.StatusLine(chatID)
+		return a.StatusLine(lang, chatID)
 	case "check":
-		return "Checking Nike now…\n" + a.checkChat(chatID)
+		return i18n.T(lang, "nike.checking", "stock", a.checkChat(lang, chatID))
 	default:
 		return ""
 	}
 }
 
-// StatusLine reports the Nike state for a chat.
-func (a *App) StatusLine(chatID string) string {
+// StatusLine reports the Nike state for a chat, in lang.
+func (a *App) StatusLine(lang, chatID string) string {
 	ps, _ := a.check.State(name)
-	when := "never"
+	when := i18n.T(lang, "never")
 	if !ps.LastPoll.IsZero() {
-		when = ps.LastPoll.Format("15:04:05") + fmt.Sprintf(" (%s ago)", time.Since(ps.LastPoll).Round(time.Second))
+		when = i18n.T(lang, "ago", "time", ps.LastPoll.Format("15:04:05"), "ago", time.Since(ps.LastPoll).Round(time.Second))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
 	defer cancel()
@@ -156,17 +158,17 @@ func (a *App) StatusLine(chatID string) string {
 		logger().Error("storage error", "op", "prefs", "err", err)
 	}
 	res := "—"
-	if w, ok, _ := a.store.Watch(ctx, chatID); ok && w.LastResult != "" {
+	if w, ok, _ := a.store.Watch(ctx, chatID); ok && w.ResultMsg.Key != "" {
+		res = i18n.Render(lang, w.ResultMsg)
+	} else if ok && w.LastResult != "" {
 		res = w.LastResult
 	}
-	return fmt.Sprintf("👟 Nike — %s (sizes: %s)\nPolls: %d\nLast: %s\nStock: %s\nYour subscription: %s | alerts: %s",
-		a.cfg.StyleColor, a.sizesLabel(), ps.Polls, when, res,
-		onoff(p.Subscribed), onoff(p.Subscribed && !p.Muted))
-}
-
-func onoff(on bool) string {
-	if on {
-		return "on"
+	onoff := func(on bool) string {
+		if on {
+			return i18n.T(lang, "on")
+		}
+		return i18n.T(lang, "off")
 	}
-	return "off"
+	return i18n.T(lang, "nike.status", "style", a.cfg.StyleColor, "sizes", a.sizesLabel(lang), "polls", ps.Polls,
+		"last", when, "stock", res, "sub", onoff(p.Subscribed), "alerts", onoff(p.Subscribed && !p.Muted))
 }

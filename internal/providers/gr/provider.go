@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"jarvis-bot/internal/i18n"
 	"jarvis-bot/internal/watch"
 )
 
@@ -48,9 +49,10 @@ type MatchDetails struct {
 	DepTime    string // HH:MM at the searched station
 	DepStation string
 	ArrStation string
-	Total      int    // free seats over all classes
-	Breakdown  string // "Economy: 3 @ 35 GEL, …"
-	Diag       string // why it wasn't found
+	Total      int      // free seats over all classes
+	Breakdown  string   // "Economy: 3 @ 35 GEL, …" ("" = no classes on sale)
+	Classes    []string // one line per class, for alerts
+	Diag       i18n.Msg // why it wasn't found
 	BookURL    string
 }
 
@@ -158,45 +160,52 @@ func (p *Provider) Match(wp watch.Params, o watch.Observation) watch.MatchResult
 	pr := wp.(*Params)
 	rides, _ := o.Raw.([]ride)
 	r, ok := findRide(rides, pr)
+	link := p.BookURL(pr.From, pr.To, pr.Date)
 	if !ok {
 		diag := diagnose(rides, pr)
-		return watch.MatchResult{Summary: diag, Warning: diag, Details: MatchDetails{Diag: diag}}
+		return watch.MatchResult{Msg: diag, Warning: diag, Details: MatchDetails{Diag: diag}, Link: link}
 	}
 	total, lines := seatInfo(r)
-	breakdown := strings.Join(lines, ", ")
-	if breakdown == "" {
-		breakdown = "no classes on sale"
-	}
 	dep, arr := r.seg()
 	d := MatchDetails{
 		Found: true, TrainNo: r.RideNumber, DepTime: r.hhmm(),
 		DepStation: dep.Station.Name, ArrStation: arr.Station.Name,
-		Total: total, Breakdown: breakdown, BookURL: p.BookURL(pr.From, pr.To, pr.Date),
+		Total: total, Breakdown: strings.Join(lines, ", "), Classes: lines, BookURL: link,
 	}
-	m := watch.MatchResult{Available: total > 0, Details: d, Summary: "no seats (sold out)"}
+	m := watch.MatchResult{Available: total > 0, Details: d, Link: link, Msg: i18n.M("gr.result.sold_out")}
 	if m.Available {
-		m.Summary = fmt.Sprintf("AVAILABLE — %d seats (%s)", total, breakdown)
+		m.Msg = i18n.M("gr.result.available", "total", total, "breakdown", BreakdownArg(d.Breakdown))
 	}
 	return m
 }
 
+// BreakdownArg is the breakdown as a message arg: the text, or "no classes on
+// sale" (translated) when empty.
+func BreakdownArg(b string) any {
+	if b == "" {
+		return i18n.M("gr.no_classes")
+	}
+	return b
+}
+
 // ─────────────────────────── watch.Renderer ────────────────────────────────
 
-func (p *Provider) AlertText(watchID int64, wp watch.Params, m watch.MatchResult) string {
+// AlertMsg: train, time, seat classes with counts and prices (the booking
+// link travels as MatchResult.Link → a button).
+func (p *Provider) AlertMsg(watchID int64, wp watch.Params, m watch.MatchResult) i18n.Msg {
 	pr := wp.(*Params)
 	d, _ := m.Details.(MatchDetails)
-	return fmt.Sprintf("✅ Search #%d — seats available!\nN%d %s→%s at %s on %s\n\n%s\nTotal: %d\n\nBook now: %s",
-		watchID, d.TrainNo, d.DepStation, d.ArrStation, d.DepTime, pr.Date, d.Breakdown, d.Total, d.BookURL)
+	return i18n.M("gr.alert", "id", watchID, "train", d.TrainNo, "from", d.DepStation, "to", d.ArrStation,
+		"time", d.DepTime, "date", pr.Date, "classes", strings.Join(d.Classes, "\n"), "total", d.Total)
 }
 
-func (p *Provider) WarningText(watchID int64, _ watch.Params, m watch.MatchResult) string {
-	return fmt.Sprintf("⚠️ Search #%d: %s", watchID, m.Warning)
+func (p *Provider) WarningMsg(watchID int64, _ watch.Params, m watch.MatchResult) i18n.Msg {
+	return i18n.M("gr.warning", "id", watchID, "detail", m.Warning)
 }
 
-func (p *Provider) ExpiredText(watchID int64, wp watch.Params) string {
+func (p *Provider) ExpiredMsg(watchID int64, wp watch.Params) i18n.Msg {
 	pr := wp.(*Params)
-	return fmt.Sprintf("🗓 Search #%d (%s %s %s) expired — its date has passed.",
-		watchID, RouteLabel(pr.From, pr.To), pr.Date, pr.Target())
+	return i18n.M("gr.expired", "id", watchID, "route", RouteLabel(pr.From, pr.To), "date", pr.Date, "target", pr.Target())
 }
 
 func (p *Provider) Label(watchID int64, wp watch.Params) string {

@@ -68,7 +68,7 @@ const createWatch = `-- name: CreateWatch :one
 
 INSERT INTO watches (user_id, provider, params, target_key, expires_on)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, user_id, provider, params, target_key, status, muted, heartbeat_off, last_alert_at, last_result, available, expires_on, created_at, warned_not_found
+RETURNING id, user_id, provider, params, target_key, status, muted, heartbeat_off, last_alert_at, last_result, available, expires_on, created_at, warned_not_found, last_result_key, last_result_args
 `
 
 type CreateWatchParams struct {
@@ -104,6 +104,8 @@ func (q *Queries) CreateWatch(ctx context.Context, arg CreateWatchParams) (Watch
 		&i.ExpiresOn,
 		&i.CreatedAt,
 		&i.WarnedNotFound,
+		&i.LastResultKey,
+		&i.LastResultArgs,
 	)
 	return i, err
 }
@@ -137,7 +139,7 @@ func (q *Queries) ExpireWatchesBefore(ctx context.Context, before time.Time) ([]
 }
 
 const findActiveWatchByParams = `-- name: FindActiveWatchByParams :one
-SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, u.telegram_id
+SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, w.last_result_key, w.last_result_args, u.telegram_id
 FROM watches w JOIN users u ON u.id = w.user_id
 WHERE w.user_id = $1 AND w.provider = $2 AND w.status = 'active'
   AND w.params = $3
@@ -174,13 +176,15 @@ func (q *Queries) FindActiveWatchByParams(ctx context.Context, arg FindActiveWat
 		&i.Watch.ExpiresOn,
 		&i.Watch.CreatedAt,
 		&i.Watch.WarnedNotFound,
+		&i.Watch.LastResultKey,
+		&i.Watch.LastResultArgs,
 		&i.TelegramID,
 	)
 	return i, err
 }
 
 const getSchedulableWatch = `-- name: GetSchedulableWatch :one
-SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, u.telegram_id,
+SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, w.last_result_key, w.last_result_args, u.telegram_id,
        (w.muted OR (w.provider = 'gr' AND (u.gr_muted OR NOT u.gr_subscribed)))::boolean AS effective_muted,
        (w.heartbeat_off OR (w.provider = 'gr' AND (u.gr_heartbeat_off OR NOT u.gr_subscribed)))::boolean AS effective_heartbeat_off
 FROM watches w JOIN users u ON u.id = w.user_id
@@ -212,6 +216,8 @@ func (q *Queries) GetSchedulableWatch(ctx context.Context, id int64) (GetSchedul
 		&i.Watch.ExpiresOn,
 		&i.Watch.CreatedAt,
 		&i.Watch.WarnedNotFound,
+		&i.Watch.LastResultKey,
+		&i.Watch.LastResultArgs,
 		&i.TelegramID,
 		&i.EffectiveMuted,
 		&i.EffectiveHeartbeatOff,
@@ -220,7 +226,7 @@ func (q *Queries) GetSchedulableWatch(ctx context.Context, id int64) (GetSchedul
 }
 
 const getWatch = `-- name: GetWatch :one
-SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, u.telegram_id
+SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, w.last_result_key, w.last_result_args, u.telegram_id
 FROM watches w JOIN users u ON u.id = w.user_id
 WHERE w.user_id = $1 AND w.id = $2
 `
@@ -254,6 +260,8 @@ func (q *Queries) GetWatch(ctx context.Context, arg GetWatchParams) (GetWatchRow
 		&i.Watch.ExpiresOn,
 		&i.Watch.CreatedAt,
 		&i.Watch.WarnedNotFound,
+		&i.Watch.LastResultKey,
+		&i.Watch.LastResultArgs,
 		&i.TelegramID,
 	)
 	return i, err
@@ -264,7 +272,7 @@ INSERT INTO watches (user_id, provider, params, target_key, expires_on,
                      created_at, last_alert_at, warned_not_found)
 VALUES ($1, $2, $3, $4, $5,
         $6, $7, $8)
-RETURNING id, user_id, provider, params, target_key, status, muted, heartbeat_off, last_alert_at, last_result, available, expires_on, created_at, warned_not_found
+RETURNING id, user_id, provider, params, target_key, status, muted, heartbeat_off, last_alert_at, last_result, available, expires_on, created_at, warned_not_found, last_result_key, last_result_args
 `
 
 type ImportWatchParams struct {
@@ -306,12 +314,14 @@ func (q *Queries) ImportWatch(ctx context.Context, arg ImportWatchParams) (Watch
 		&i.ExpiresOn,
 		&i.CreatedAt,
 		&i.WarnedNotFound,
+		&i.LastResultKey,
+		&i.LastResultArgs,
 	)
 	return i, err
 }
 
 const listActiveWatches = `-- name: ListActiveWatches :many
-SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, u.telegram_id
+SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, w.last_result_key, w.last_result_args, u.telegram_id
 FROM watches w JOIN users u ON u.id = w.user_id
 WHERE w.provider = $1 AND w.status = 'active'
 ORDER BY w.id
@@ -346,6 +356,8 @@ func (q *Queries) ListActiveWatches(ctx context.Context, provider string) ([]Lis
 			&i.Watch.ExpiresOn,
 			&i.Watch.CreatedAt,
 			&i.Watch.WarnedNotFound,
+			&i.Watch.LastResultKey,
+			&i.Watch.LastResultArgs,
 			&i.TelegramID,
 		); err != nil {
 			return nil, err
@@ -359,7 +371,7 @@ func (q *Queries) ListActiveWatches(ctx context.Context, provider string) ([]Lis
 }
 
 const listActiveWatchesByUser = `-- name: ListActiveWatchesByUser :many
-SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, u.telegram_id
+SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, w.last_result_key, w.last_result_args, u.telegram_id
 FROM watches w JOIN users u ON u.id = w.user_id
 WHERE w.user_id = $1 AND w.provider = $2 AND w.status = 'active'
 ORDER BY w.id
@@ -399,6 +411,8 @@ func (q *Queries) ListActiveWatchesByUser(ctx context.Context, arg ListActiveWat
 			&i.Watch.ExpiresOn,
 			&i.Watch.CreatedAt,
 			&i.Watch.WarnedNotFound,
+			&i.Watch.LastResultKey,
+			&i.Watch.LastResultArgs,
 			&i.TelegramID,
 		); err != nil {
 			return nil, err
@@ -412,7 +426,7 @@ func (q *Queries) ListActiveWatchesByUser(ctx context.Context, arg ListActiveWat
 }
 
 const listSchedulableWatches = `-- name: ListSchedulableWatches :many
-SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, u.telegram_id,
+SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, w.last_result_key, w.last_result_args, u.telegram_id,
        (w.muted OR (w.provider = 'gr' AND (u.gr_muted OR NOT u.gr_subscribed)))::boolean AS effective_muted,
        (w.heartbeat_off OR (w.provider = 'gr' AND (u.gr_heartbeat_off OR NOT u.gr_subscribed)))::boolean AS effective_heartbeat_off
 FROM watches w JOIN users u ON u.id = w.user_id
@@ -454,6 +468,8 @@ func (q *Queries) ListSchedulableWatches(ctx context.Context) ([]ListSchedulable
 			&i.Watch.ExpiresOn,
 			&i.Watch.CreatedAt,
 			&i.Watch.WarnedNotFound,
+			&i.Watch.LastResultKey,
+			&i.Watch.LastResultArgs,
 			&i.TelegramID,
 			&i.EffectiveMuted,
 			&i.EffectiveHeartbeatOff,
@@ -469,7 +485,7 @@ func (q *Queries) ListSchedulableWatches(ctx context.Context) ([]ListSchedulable
 }
 
 const listWatchesByIDs = `-- name: ListWatchesByIDs :many
-SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, u.telegram_id
+SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, w.last_result_key, w.last_result_args, u.telegram_id
 FROM watches w JOIN users u ON u.id = w.user_id
 WHERE w.id = ANY($1::bigint[])
 ORDER BY w.id
@@ -504,6 +520,8 @@ func (q *Queries) ListWatchesByIDs(ctx context.Context, ids []int64) ([]ListWatc
 			&i.Watch.ExpiresOn,
 			&i.Watch.CreatedAt,
 			&i.Watch.WarnedNotFound,
+			&i.Watch.LastResultKey,
+			&i.Watch.LastResultArgs,
 			&i.TelegramID,
 		); err != nil {
 			return nil, err
@@ -514,6 +532,31 @@ func (q *Queries) ListWatchesByIDs(ctx context.Context, ids []int64) ([]ListWatc
 		return nil, err
 	}
 	return items, nil
+}
+
+const pauseUserWatches = `-- name: PauseUserWatches :execrows
+UPDATE watches SET status = 'paused' WHERE user_id = $1 AND status = 'active'
+`
+
+// The user blocked the bot: stop polling for them until they come back.
+func (q *Queries) PauseUserWatches(ctx context.Context, userID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, pauseUserWatches, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const resumeUserWatches = `-- name: ResumeUserWatches :execrows
+UPDATE watches SET status = 'active' WHERE user_id = $1 AND status = 'paused'
+`
+
+func (q *Queries) ResumeUserWatches(ctx context.Context, userID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, resumeUserWatches, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setWatchHeartbeatOff = `-- name: SetWatchHeartbeatOff :execrows
@@ -581,16 +624,27 @@ func (q *Queries) SetWatchWarned(ctx context.Context, arg SetWatchWarnedParams) 
 }
 
 const updateWatchResult = `-- name: UpdateWatchResult :exec
-UPDATE watches SET last_result = $1, available = $2 WHERE id = $3
+UPDATE watches
+SET last_result = $1, last_result_key = $2,
+    last_result_args = $3, available = $4
+WHERE id = $5
 `
 
 type UpdateWatchResultParams struct {
-	LastResult *string `json:"last_result"`
-	Available  bool    `json:"available"`
-	ID         int64   `json:"id"`
+	LastResult     *string `json:"last_result"`
+	LastResultKey  *string `json:"last_result_key"`
+	LastResultArgs []byte  `json:"last_result_args"`
+	Available      bool    `json:"available"`
+	ID             int64   `json:"id"`
 }
 
 func (q *Queries) UpdateWatchResult(ctx context.Context, arg UpdateWatchResultParams) error {
-	_, err := q.db.Exec(ctx, updateWatchResult, arg.LastResult, arg.Available, arg.ID)
+	_, err := q.db.Exec(ctx, updateWatchResult,
+		arg.LastResult,
+		arg.LastResultKey,
+		arg.LastResultArgs,
+		arg.Available,
+		arg.ID,
+	)
 	return err
 }

@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 
+	"jarvis-bot/internal/i18n"
 	"jarvis-bot/internal/platform/config"
 )
 
@@ -451,24 +452,22 @@ func summarizeRides(rides []ride) string {
 }
 
 // diagnose explains why findRide returned nothing for a watch.
-func diagnose(rides []ride, s *Params) string {
+func diagnose(rides []ride, s *Params) i18n.Msg {
 	if s.TrainNo != "" {
 		if n, err := strconv.Atoi(strings.TrimSpace(s.TrainNo)); err == nil {
 			for i := range rides {
 				if rides[i].RideNumber == n {
 					got := rides[i].hhmm()
 					if s.DepTime != "" && NormHHMM(s.DepTime) != got {
-						return fmt.Sprintf("N%d is in the results but departs %s, not %s. "+
-							"Cancel this search and re-add it with time %s (or with the train number only).",
-							n, got, s.DepTime, got)
+						return i18n.M("gr.diag.wrong_time", "train", n, "got", got, "want", s.DepTime)
 					}
-					return fmt.Sprintf("N%d found at %s.", n, got)
+					return i18n.M("gr.diag.found", "train", n, "time", got)
 				}
 			}
-			return fmt.Sprintf("N%d is not in the results for %s. Trains found: %s", n, s.Date, summarizeRides(rides))
+			return i18n.M("gr.diag.missing", "train", n, "date", s.Date, "trains", summarizeRides(rides))
 		}
 	}
-	return "No train matched. Trains found: " + summarizeRides(rides)
+	return i18n.M("gr.diag.none", "trains", summarizeRides(rides))
 }
 
 // ─────────────────────────────── HTTP fetch ────────────────────────────────

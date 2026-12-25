@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"jarvis-bot/internal/i18n"
 	"jarvis-bot/internal/watch"
 )
 
@@ -184,16 +185,16 @@ func (p *Provider) Match(wp watch.Params, o watch.Observation) watch.MatchResult
 			inStock = append(inStock, fmt.Sprintf("%s (ship: %s)", s.Localized, orDash(s.Ship)))
 		}
 	}
-	m := watch.MatchResult{Available: len(inStock) > 0, Details: sizes}
+	m := watch.MatchResult{Available: len(inStock) > 0, Details: sizes,
+		Link: "https://www.nike.com/t/-/" + pr.StyleColor, Msg: i18n.M("nike.result.out_of_stock")}
 	if m.Available {
-		m.Summary = "IN STOCK: " + strings.Join(inStock, ", ")
-	} else {
-		m.Summary = "watched sizes out of stock"
+		m.Msg = i18n.M("nike.result.in_stock", "sizes", strings.Join(inStock, ", "))
 	}
 	return m
 }
 
-// Summarize renders the watched sizes of an observation, one per line.
+// Summarize renders the watched sizes of an observation, one per line (sizes
+// and ship codes are Nike's; "" when none of the watched sizes exist).
 func Summarize(pr *Params, sizes []SizeStatus) string {
 	var b strings.Builder
 	for _, s := range sizes {
@@ -206,15 +207,12 @@ func Summarize(pr *Params, sizes []SizeStatus) string {
 		}
 		fmt.Fprintf(&b, "%s %s (%s)\n", mark, s.Localized, orDash(s.Ship))
 	}
-	if b.Len() == 0 {
-		return "(none of the watched sizes exist for this style)"
-	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
 // ─────────────────────────── watch.Renderer ────────────────────────────────
 
-func (p *Provider) AlertText(watchID int64, wp watch.Params, m watch.MatchResult) string {
+func (p *Provider) AlertMsg(watchID int64, wp watch.Params, m watch.MatchResult) i18n.Msg {
 	pr := wp.(*Params)
 	sizes, _ := m.Details.([]SizeStatus)
 	var lines []string
@@ -223,16 +221,15 @@ func (p *Provider) AlertText(watchID int64, wp watch.Params, m watch.MatchResult
 			lines = append(lines, fmt.Sprintf("%s (ship: %s)", s.Localized, orDash(s.Ship)))
 		}
 	}
-	return fmt.Sprintf("🔥 BACK IN STOCK — %s\n%s\nhttps://www.nike.com/t/-/%s",
-		pr.StyleColor, strings.Join(lines, "\n"), pr.StyleColor)
+	return i18n.M("nike.alert", "style", pr.StyleColor, "sizes", strings.Join(lines, "\n"))
 }
 
-func (p *Provider) WarningText(watchID int64, _ watch.Params, m watch.MatchResult) string {
-	return fmt.Sprintf("⚠️ Nike watch #%d: %s", watchID, m.Warning)
+func (p *Provider) WarningMsg(watchID int64, _ watch.Params, m watch.MatchResult) i18n.Msg {
+	return i18n.M("nike.warning", "id", watchID, "detail", m.Warning)
 }
 
-func (p *Provider) ExpiredText(watchID int64, _ watch.Params) string {
-	return fmt.Sprintf("🗓 Nike watch #%d expired.", watchID)
+func (p *Provider) ExpiredMsg(watchID int64, _ watch.Params) i18n.Msg {
+	return i18n.M("nike.expired", "id", watchID)
 }
 
 func (p *Provider) Label(watchID int64, wp watch.Params) string {

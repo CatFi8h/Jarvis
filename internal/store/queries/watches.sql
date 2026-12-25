@@ -66,7 +66,10 @@ WHERE w.id = ANY(@ids::bigint[])
 ORDER BY w.id;
 
 -- name: UpdateWatchResult :exec
-UPDATE watches SET last_result = @last_result, available = @available WHERE id = @id;
+UPDATE watches
+SET last_result = @last_result, last_result_key = sqlc.narg(last_result_key),
+    last_result_args = sqlc.narg(last_result_args), available = @available
+WHERE id = @id;
 
 -- name: SetWatchLastAlert :exec
 UPDATE watches SET last_alert_at = @last_alert_at WHERE id = @id;
@@ -97,3 +100,10 @@ SELECT sqlc.embed(w), u.telegram_id,
        (w.heartbeat_off OR (w.provider = 'gr' AND (u.gr_heartbeat_off OR NOT u.gr_subscribed)))::boolean AS effective_heartbeat_off
 FROM watches w JOIN users u ON u.id = w.user_id
 WHERE w.id = @id;
+
+-- name: PauseUserWatches :execrows
+-- The user blocked the bot: stop polling for them until they come back.
+UPDATE watches SET status = 'paused' WHERE user_id = @user_id AND status = 'active';
+
+-- name: ResumeUserWatches :execrows
+UPDATE watches SET status = 'active' WHERE user_id = @user_id AND status = 'paused';
