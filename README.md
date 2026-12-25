@@ -48,6 +48,8 @@ Dockerfile, docker-compose.yml
 internal/
   platform/config/     # all env vars → one typed, validated Config
   platform/log/        # log/slog setup (LOG_FORMAT, LOG_LEVEL)
+  platform/db/         # Postgres pool (pgx), ping-with-retry on start
+  store/               # goose migrations (embedded), sqlc queries + generated code, test helper
   bot/                 # parser wiring, command dispatch, tunnel URL discovery
   tg/                  # Telegram Bot API client (send + long-poll + web_app buttons)
   subs/                # per-chat, per-parser subscriber registry (JSON-persisted)
@@ -59,9 +61,34 @@ internal/
 
 ## Run
 
-First time: `cp .env.example .env` and fill in `TELEGRAM_BOT_TOKEN` (plus each
-parser's config). State lives in `data/` (`subscribers.json`,
-`gr_searches.json`).
+First time: `cp .env.example .env` and fill in `TELEGRAM_BOT_TOKEN`,
+`POSTGRES_PASSWORD` and `DATABASE_URL` (same password), plus each parser's
+config. State lives in `data/` (`subscribers.json`, `gr_searches.json`); Postgres
+is connected and migrated on start (`MIGRATE_ON_START=true`) but not used for
+state yet.
+
+### Postgres
+
+The bot needs Postgres 17. `docker compose up` starts it for you. For `./run.sh`
+or `go run`, start just the database:
+
+```sh
+make db-up                              # = docker compose up -d --wait postgres (127.0.0.1:5432)
+go run ./cmd/jarvis migrate status      # also: migrate up | migrate down
+docker compose exec postgres psql -U jarvis   # SQL shell
+```
+
+DB tests run when `TEST_DATABASE_URL` is set (they skip otherwise); each test
+creates its own schema and drops it afterwards, so pointing it at the dev
+database is fine:
+
+```sh
+make db-up
+TEST_DATABASE_URL=postgres://jarvis:<password>@localhost:5432/jarvis?sslmode=disable make test
+```
+
+After editing `internal/store/queries/*.sql` or a migration, run `make sqlc` and
+commit the regenerated `internal/store/storedb/`.
 
 Config is read and validated once at startup; if anything is wrong (missing
 token, unparseable duration, …) the bot exits with one error listing every
@@ -73,13 +100,15 @@ text), `LOG_LEVEL=debug|info|warn|error` (default info).
 ```sh
 make build          # → bin/jarvis
 make test vet lint  # lint needs golangci-lint v2
+make sqlc           # regenerate sqlc code (first run compiles sqlc, ~1 min)
 make run            # go run ./cmd/jarvis (bare bot, no tunnel)
 make docker         # docker build -t jarvis-bot .
 ```
 
 ### On this machine — `./run.sh`
 
-Needs Go and `cloudflared` (on `PATH` or at `~/bin/cloudflared`).
+Needs Go, Docker (for Postgres; `NO_DB=1` to use your own `DATABASE_URL`) and
+`cloudflared` (on `PATH` or at `~/bin/cloudflared`).
 
 ```sh
 ./run.sh            # foreground; Ctrl-C stops bot + tunnel
@@ -89,7 +118,8 @@ Needs Go and `cloudflared` (on `PATH` or at `~/bin/cloudflared`).
 
 ### Anywhere with Docker — `docker compose`
 
-Runs the bot and a cloudflared tunnel as two containers; works the same on a
+Runs Postgres, the bot and a cloudflared tunnel as three containers (the bot
+waits for Postgres to be healthy and migrates it); works the same on a
 laptop or a VPS. `restart: unless-stopped` brings it back after crashes and
 reboots (as long as Docker starts on boot).
 
@@ -100,6 +130,7 @@ docker compose down            # stop
 ```
 
 To move to a server: copy the repo, `.env` and `data/`, then `docker compose up -d --build`.
+Postgres data lives in the `jarvis_pgdata` Docker volume (`docker compose down -v` deletes it).
 
 Only one copy of the bot may run per token (Telegram allows a single
 `getUpdates` listener) — stop the local one before starting it elsewhere.

@@ -6,43 +6,147 @@
 // to whichever parsers it wants and receive that parser's messages only.
 //
 // main is just the entrypoint: load .env, read and validate the config once
-// (internal/platform/config), set up logging, then hand over to internal/bot.
+// (internal/platform/config), set up logging, then run a subcommand:
+//
+//	jarvis [serve]                  connect to Postgres, migrate (MIGRATE_ON_START), run the bot
+//	jarvis migrate up|down|status   manage the schema without starting the bot
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 
 	"jarvis-bot/internal/bot"
 	"jarvis-bot/internal/platform/config"
+	"jarvis-bot/internal/platform/db"
 	platformlog "jarvis-bot/internal/platform/log"
+	"jarvis-bot/internal/store"
 )
+
+const usage = `usage:
+  jarvis [serve]                  run the bot (default)
+  jarvis migrate up|down|status   manage the database schema`
 
 func main() {
 	_ = godotenv.Load() // optional; real env vars win over .env
 
-	cfg, err := config.FromEnv()
+	args := os.Args[1:]
+	cmd := "serve"
+	if len(args) > 0 {
+		cmd, args = args[0], args[1:]
+	}
+
+	var err error
+	switch cmd {
+	case "serve":
+		err = serve()
+	case "migrate":
+		err = migrate(args)
+	case "help", "-h", "--help":
+		fmt.Println(usage)
+		return
+	default:
+		err = fmt.Errorf("unknown command %q\n%s", cmd, usage)
+	}
 	if err != nil {
-		// Logging isn't configured yet (LOG_* may be what's broken).
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	log := platformlog.Setup(cfg.Log).With("component", "jarvis")
+}
 
-	b, err := bot.New(cfg)
+func serve() error {
+	cfg, err := config.FromEnv()
 	if err != nil {
-		log.Error("startup failed", "err", err)
-		os.Exit(1)
+		return err // logging isn't configured yet (LOG_* may be what's broken)
 	}
+	log := platformlog.Setup(cfg.Log).With("component", "jarvis")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	pool, err := db.Open(ctx, cfg.DB)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if cfg.DB.MigrateOnStart {
+		if err := migrateUp(ctx, log, pool); err != nil {
+			return err
+		}
+	}
+
+	b, err := bot.New(cfg)
+	if err != nil {
+		return err
+	}
 	b.Run(ctx)
 	log.Info("shutting down")
+	return nil
+}
+
+func migrateUp(ctx context.Context, log *slog.Logger, pool *pgxpool.Pool) error {
+	sqlDB := db.SQL(pool)
+	defer sqlDB.Close()
+	n, err := store.MigrateUp(ctx, sqlDB)
+	if err != nil {
+		return err
+	}
+	log.Info("migrations applied", "count", n)
+	return nil
+}
+
+func migrate(args []string) error {
+	if len(args) != 1 {
+		return errors.New(usage)
+	}
+	switch args[0] {
+	case "up", "down", "status":
+	default:
+		return fmt.Errorf("unknown migrate command %q\n%s", args[0], usage)
+	}
+	cfg, err := config.MigrateFromEnv()
+	if err != nil {
+		return err
+	}
+	log := platformlog.Setup(cfg.Log).With("component", "migrate")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	pool, err := db.Open(ctx, cfg.DB)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	sqlDB := db.SQL(pool)
+	defer sqlDB.Close()
+
+	switch args[0] {
+	case "up":
+		n, err := store.MigrateUp(ctx, sqlDB)
+		if err != nil {
+			return err
+		}
+		log.Info("migrations applied", "count", n)
+	case "down":
+		if err := store.MigrateDown(ctx, sqlDB); err != nil {
+			return err
+		}
+		log.Info("rolled back one migration")
+	case "status":
+		st, err := store.Status(ctx, sqlDB)
+		if err != nil {
+			return err
+		}
+		return store.WriteStatus(os.Stdout, st)
+	}
+	return nil
 }

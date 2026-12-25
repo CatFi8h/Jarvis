@@ -27,7 +27,7 @@ func mustLoad(t *testing.T, m map[string]string) *Config {
 }
 
 func TestDefaults(t *testing.T) {
-	c := mustLoad(t, map[string]string{"TELEGRAM_BOT_TOKEN": "tok"})
+	c := mustLoad(t, map[string]string{"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x"})
 
 	want := &Config{
 		Telegram: Telegram{Token: "tok", SubscribersFile: "subscribers.json"},
@@ -42,6 +42,7 @@ func TestDefaults(t *testing.T) {
 		},
 		Nike: Nike{Marketplace: "US", Language: "en", Interval: 10 * time.Minute, NotifyOnStart: true},
 		Log:  Log{Format: "text", Level: slog.LevelInfo},
+		DB:   DB{URL: "postgres://x", MaxConns: 10, MigrateOnStart: true},
 	}
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("defaults:\n got %+v\nwant %+v", c, want)
@@ -51,6 +52,9 @@ func TestDefaults(t *testing.T) {
 func TestOverrides(t *testing.T) {
 	c := mustLoad(t, map[string]string{
 		"TELEGRAM_BOT_TOKEN":    "tok",
+		"DATABASE_URL":          "postgres://u:p@h/db",
+		"DB_MAX_CONNS":          "4",
+		"MIGRATE_ON_START":      "false",
 		"TELEGRAM_CHAT_ID":      "42",
 		"SUBSCRIBERS_FILE":      "/data/s.json",
 		"DISABLED_PARSERS":      " Nike , ,gr",
@@ -94,6 +98,9 @@ func TestOverrides(t *testing.T) {
 		{"notify", c.Nike.NotifyOnStart, false},
 		{"log format", c.Log.Format, "json"},
 		{"log level", c.Log.Level, slog.LevelDebug},
+		{"db url", c.DB.URL, "postgres://u:p@h/db"},
+		{"db max conns", c.DB.MaxConns, int32(4)},
+		{"migrate on start", c.DB.MigrateOnStart, false},
 	}
 	for _, tc := range checks {
 		if !reflect.DeepEqual(tc.got, tc.want) {
@@ -104,11 +111,11 @@ func TestOverrides(t *testing.T) {
 
 func TestEmptySemantics(t *testing.T) {
 	c := mustLoad(t, map[string]string{
-		"TELEGRAM_BOT_TOKEN": "tok",
-		"WEBAPP_URL":         "", // empty = unset (run.sh relies on this)
-		"WEBAPP_ADDR":        "", // empty = default
-		"API_CURL_FILE":      "", // GR honours set-but-empty
-		"TARGET_SIZES":       "*",
+		"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x",
+		"WEBAPP_URL":    "", // empty = unset (run.sh relies on this)
+		"WEBAPP_ADDR":   "", // empty = default
+		"API_CURL_FILE": "", // GR honours set-but-empty
+		"TARGET_SIZES":  "*",
 	})
 	if c.WebApp.URL != "" || c.WebApp.Addr != ":8090" {
 		t.Errorf("webapp: %+v", c.WebApp)
@@ -122,7 +129,7 @@ func TestEmptySemantics(t *testing.T) {
 }
 
 func TestIntervalFloor(t *testing.T) {
-	c := mustLoad(t, map[string]string{"TELEGRAM_BOT_TOKEN": "tok", "CHECK_INTERVAL": "10s"})
+	c := mustLoad(t, map[string]string{"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x", "CHECK_INTERVAL": "10s"})
 	if c.GR.Interval != time.Minute {
 		t.Fatalf("Interval = %s, want 1m floor", c.GR.Interval)
 	}
@@ -137,11 +144,16 @@ func TestInvalid(t *testing.T) {
 		{
 			name: "missing token",
 			env:  map[string]string{},
-			want: []string{"TELEGRAM_BOT_TOKEN is required"},
+			want: []string{"TELEGRAM_BOT_TOKEN is required", "DATABASE_URL is required"},
+		},
+		{
+			name: "bad db settings",
+			env:  map[string]string{"TELEGRAM_BOT_TOKEN": "t", "DATABASE_URL": "postgres://x", "DB_MAX_CONNS": "0", "MIGRATE_ON_START": "maybe"},
+			want: []string{"DB_MAX_CONNS must be between 1 and 1000", `MIGRATE_ON_START: invalid boolean "maybe"`},
 		},
 		{
 			name: "invalid durations",
-			env:  map[string]string{"TELEGRAM_BOT_TOKEN": "t", "CHECK_INTERVAL": "abc", "POLL_INTERVAL": "1x"},
+			env:  map[string]string{"TELEGRAM_BOT_TOKEN": "t", "DATABASE_URL": "postgres://x", "CHECK_INTERVAL": "abc", "POLL_INTERVAL": "1x"},
 			want: []string{`CHECK_INTERVAL: invalid duration "abc"`, `POLL_INTERVAL: invalid duration "1x"`},
 		},
 		{
@@ -173,11 +185,25 @@ func TestInvalid(t *testing.T) {
 
 func TestDisabledParserNotValidated(t *testing.T) {
 	c := mustLoad(t, map[string]string{
-		"TELEGRAM_BOT_TOKEN": "tok",
-		"DISABLED_PARSERS":   "nike",
-		"POLL_INTERVAL":      "garbage",
+		"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x",
+		"DISABLED_PARSERS": "nike",
+		"POLL_INTERVAL":    "garbage",
 	})
 	if c.Nike.Interval != 10*time.Minute {
 		t.Fatalf("disabled nike should fall back to default, got %s", c.Nike.Interval)
+	}
+}
+
+func TestLoadMigrate(t *testing.T) {
+	// migrate needs only DATABASE_URL: no bot token, parser config not checked.
+	c, err := LoadMigrate(env(map[string]string{"DATABASE_URL": "postgres://x", "CHECK_INTERVAL": "abc"}))
+	if err != nil {
+		t.Fatalf("LoadMigrate: %v", err)
+	}
+	if c.DB.URL != "postgres://x" || c.DB.MaxConns != 10 {
+		t.Fatalf("db section: %+v", c.DB)
+	}
+	if _, err := LoadMigrate(env(map[string]string{})); err == nil || !strings.Contains(err.Error(), "DATABASE_URL is required") {
+		t.Fatalf("want DATABASE_URL error, got %v", err)
 	}
 }

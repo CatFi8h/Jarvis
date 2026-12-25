@@ -12,6 +12,8 @@
 #   ./run.sh logs       follow the log
 #
 # Set NO_TUNNEL=1 to skip cloudflared and use WEBAPP_URL from .env as-is.
+# Postgres is started from docker-compose.yml (service "postgres") if Docker is
+# available; set NO_DB=1 to skip that and use your own DATABASE_URL.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -37,6 +39,15 @@ fg() {
     exit 1
   fi
   [[ -f .env ]] || { echo "no .env — cp .env.example .env and fill it in" >&2; exit 1; }
+
+  if [[ -z ${NO_DB:-} ]]; then
+    if command -v docker >/dev/null 2>&1; then
+      echo "starting postgres (docker compose)…"
+      docker compose up -d --wait postgres
+    else
+      echo "docker not found — expecting Postgres at DATABASE_URL from .env" >&2
+    fi
+  fi
 
   echo "building…"
   go build -o "$BIN" ./cmd/jarvis
@@ -96,5 +107,5 @@ case "${1:-fg}" in
     if running; then echo "running (pid $(cat "$PID_FILE"))"; else echo "not running"; exit 1; fi
     ;;
   logs) touch "$LOG_FILE"; tail -n 50 -f "$LOG_FILE" ;;
-  *) sed -n '2,15p' "$0"; exit 2 ;;
+  *) sed -n '2,16p' "$0"; exit 2 ;;
 esac

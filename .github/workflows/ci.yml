@@ -11,6 +11,23 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: jarvis
+          POSTGRES_PASSWORD: jarvis
+          POSTGRES_DB: jarvis
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jarvis -d jarvis"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      # DB tests (internal/store/...) run against this; each uses its own schema.
+      TEST_DATABASE_URL: postgres://jarvis:jarvis@localhost:5432/jarvis?sslmode=disable
     steps:
       - uses: actions/checkout@v5
 
@@ -24,3 +41,6 @@ jobs:
 
       - name: vet, test, lint, build
         run: make vet test lint build
+
+      - name: sqlc generated code is up to date
+        run: make sqlc-check
