@@ -108,9 +108,17 @@ func (t *Telegram) Listen(ctx context.Context, onCommand func(chatID, cmd, args 
 		default:
 		}
 		u := fmt.Sprintf("https://api.telegram.org/bot%s/getUpdates?timeout=30&offset=%d", t.Token, offset)
-		resp, err := client.Get(u)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
-			time.Sleep(3 * time.Second)
+			return
+		}
+		resp, err := client.Do(req) // ctx cancel aborts the long poll at shutdown
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
 			continue
 		}
 		var payload struct {

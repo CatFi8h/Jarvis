@@ -12,6 +12,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"jarvis-bot/internal/gr"
@@ -30,8 +31,9 @@ type Bot struct {
 	parsers map[string]parser.Parser
 	help    string // precomputed help/usage text
 
-	web    *webapp.Server // Mini App backend; nil when WEBAPP_URL is unset
-	webURL string         // public HTTPS URL of the Mini App
+	web           *webapp.Server // Mini App backend; nil when the Mini App is off
+	webURL        atomic.Value   // string: public HTTPS URL of the Mini App ("" until known)
+	tunnelMetrics string         // cloudflared metrics URL to discover webURL from, if any
 }
 
 // New is the composition root: it reads config from the environment, builds the
@@ -51,14 +53,26 @@ func New() (*Bot, error) {
 
 	// Register parsers. A parser whose config is missing/invalid is skipped with
 	// a warning so the others still run — parsers are independent.
+	// DISABLED_PARSERS (comma-separated names) turns a parser off even when its
+	// config is present.
+	disabled := map[string]bool{}
+	for _, n := range strings.Split(os.Getenv("DISABLED_PARSERS"), ",") {
+		if n = strings.ToLower(strings.TrimSpace(n)); n != "" {
+			disabled[n] = true
+		}
+	}
 	parsers := map[string]parser.Parser{}
-	if p, err := nike.New(reg, tgc); err != nil {
+	if disabled["nike"] {
+		log.Printf("nike parser disabled via DISABLED_PARSERS")
+	} else if p, err := nike.New(reg, tgc); err != nil {
 		log.Printf("nike parser disabled: %v", err)
 	} else {
 		parsers[p.Name()] = p
 	}
 	var grw *gr.Watcher
-	if p, err := gr.New(reg, tgc); err != nil {
+	if disabled["gr"] {
+		log.Printf("gr parser disabled via DISABLED_PARSERS")
+	} else if p, err := gr.New(reg, tgc); err != nil {
 		log.Printf("gr parser disabled: %v", err)
 	} else {
 		parsers[p.Name()] = p
@@ -76,16 +90,23 @@ func New() (*Bot, error) {
 	}
 
 	b := &Bot{tg: tgc, reg: reg, parsers: parsers}
+	b.webURL.Store("")
 
-	// Optional Telegram Mini App: needs a public HTTPS URL (WEBAPP_URL) that
-	// fronts the local listener (WEBAPP_ADDR) — e.g. a reverse proxy or a
-	// cloudflared/ngrok tunnel during development.
-	if webURL := os.Getenv("WEBAPP_URL"); webURL != "" {
+	// Optional Telegram Mini App: needs a public HTTPS URL that fronts the local
+	// listener (WEBAPP_ADDR) — either fixed (WEBAPP_URL, e.g. a reverse proxy) or
+	// discovered from a cloudflared quick tunnel (WEBAPP_TUNNEL_METRICS).
+	webURL := os.Getenv("WEBAPP_URL")
+	metrics := os.Getenv("WEBAPP_TUNNEL_METRICS")
+	if webURL != "" || metrics != "" {
 		if grw == nil {
-			log.Printf("webapp disabled: WEBAPP_URL is set but the gr parser is not configured")
+			log.Printf("webapp disabled: Mini App is configured but the gr parser is not")
 		} else {
-			b.webURL = webURL
 			b.web = webapp.New(envOr("WEBAPP_ADDR", ":8090"), token, grw)
+			if webURL != "" {
+				b.webURL.Store(webURL)
+			} else {
+				b.tunnelMetrics = metrics
+			}
 		}
 	}
 
@@ -101,7 +122,9 @@ func (b *Bot) Run(ctx context.Context) {
 	}
 	if b.web != nil {
 		go b.web.Run(ctx)
-		if err := b.tg.SetMenuButton("🚆 Trains", b.webURL); err != nil {
+		if b.tunnelMetrics != "" {
+			go b.watchTunnel(ctx, b.tunnelMetrics)
+		} else if err := b.tg.SetMenuButton("🚆 Trains", b.appURL()); err != nil {
 			log.Printf("menu button: %v", err)
 		}
 	}
@@ -133,7 +156,7 @@ func (b *Bot) dispatch(chatID, cmd, args string) {
 		if b.web != nil {
 			b.sendAppButton(chatID)
 		} else {
-			b.tg.SendTo(chatID, "Mini App is not configured (WEBAPP_URL unset).")
+			b.tg.SendTo(chatID, "Mini App is not configured (WEBAPP_URL / WEBAPP_TUNNEL_METRICS unset).")
 		}
 		return
 	case "status":
@@ -157,10 +180,18 @@ func (b *Bot) sendAppButton(chatID string) {
 	if b.web == nil {
 		return
 	}
+	u := b.appURL()
+	if u == "" {
+		b.tg.SendTo(chatID, "🚆 Mini App is still starting up — try /app again in a few seconds.")
+		return
+	}
 	b.tg.SendWebAppButton(chatID,
 		"🚆 Tap below to pick a direction, date and train with buttons — no typing needed:",
-		"Open Train Watch", b.webURL)
+		"Open Train Watch", u)
 }
+
+// appURL is the Mini App's current public URL, "" while not yet discovered.
+func (b *Bot) appURL() string { return b.webURL.Load().(string) }
 
 // statusAll concatenates every parser's status line for the requesting chat.
 func (b *Bot) statusAll(chatID string) string {

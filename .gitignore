@@ -31,3 +31,9 @@ go.work.sum
 # .idea/
 # .vscode/
 /.idea/
+
+# Runtime state and local run files
+/data/
+/.run/
+subscribers.json
+gr_searches.json

@@ -1,0 +1,156 @@
+# AGENTS.md
+
+Guidance for AI coding agents working on this repo. Human-facing docs live in
+`README.md`; this file covers what you need to change code safely.
+
+## What this is
+
+`jarvis-bot` — one Go process, one Telegram bot token, several independent
+**parsers** (pollers). Each parser runs its own poll loop and owns namespaced
+chat commands (`/<parser>_<action>`). A shared, JSON-persisted subscriber
+registry lets each chat opt in per parser. The GR parser also has a Telegram
+**Mini App** (button UI) served by an embedded HTTP server.
+
+Parsers today:
+
+| Parser | Package | Watches | Config source |
+|---|---|---|---|
+| `nike` | `internal/nike` | Nike availability API, one product group, alerts on size restock | process-wide env vars (`GROUP_KEY`, `STYLE_COLOR`, `TARGET_SIZES`, …). **Currently off** via `DISABLED_PARSERS=nike` |
+| `gr` | `internal/gr` | gr.com.ge free seats, Tbilisi↔Batumi trains | per-chat searches created from Telegram / Mini App, persisted to `gr_searches.json`; env supplies defaults only |
+
+## Stack
+
+- Go **1.26** (`go.mod`: module `jarvis-bot`). Only dependency: `github.com/joho/godotenv`.
+- Standard library for everything else: `net/http` (Go 1.22+ pattern routing,
+  `r.PathValue`), `embed`, `log`. No frameworks, no DB.
+- Frontend: plain HTML/CSS/JS in `internal/webapp/static/`, embedded with
+  `//go:embed`, uses the Telegram WebApp JS SDK. No build step.
+
+## Layout
+
+```
+main.go                  entrypoint only: load .env, bot.New(), Run until SIGINT/SIGTERM
+run.sh                   local runner: build + cloudflared quick tunnel + bot
+                         (fg | start | stop | restart | status | logs), state in .run/
+Dockerfile               multi-stage build → alpine image, state in /data
+docker-compose.yml       bot + cloudflared tunnel containers, ./data volume
+data/                    runtime state (subscribers.json, gr_searches.json), gitignored
+internal/
+  bot/bot.go             composition root: reads env, builds tg client + registry,
+                         registers parsers (skips misconfigured ones), command
+                         dispatch, /start /help /status /app, help text,
+                         DISABLED_PARSERS
+  bot/tunnel.go          discovers the quick-tunnel URL from cloudflared's
+                         metrics /quicktunnel, re-checks every minute
+  parser/parser.go       Parser interface: Name / Run / Handle / StatusLine
+  tg/tg.go               minimal Telegram Bot API client (SendTo, Broadcast,
+                         SendWebAppButton, SetMenuButton, long-poll Listen)
+  subs/registry.go       chat → parser → Prefs{subscribed, muted, heartbeat_off},
+                         mutex-guarded, saved to SUBSCRIBERS_FILE on every change
+  nike/nike.go           Nike Monitor (implements Parser)
+  gr/
+    gr.go                GR Watcher (implements Parser): config, request building
+                         (default POST / API_URL / API_CURL_FILE overrides), ride
+                         parsing, poll loop, alerts, heartbeat, /gr_* commands
+    store.go             persisted Search store (gr_searches.json), auto-expires
+                         past-dated searches
+    schedule.go          schedules/core endpoint (full timetable, incl. trains
+                         before sales open); different station ids than ticket-search
+    api.go               structured API over the Watcher for the Mini App
+                         (Directions, TrainsFor, SearchList, CreateSearch, …)
+    testdata/            real captured API responses used by tests
+  webapp/
+    server.go            Mini App HTTP server + JSON API (/api/meta, /api/trains,
+                         /api/searches CRUD, /api/searches/{id}/check)
+    auth.go              Telegram initData HMAC validation → user id == chat id
+    static/              index.html, app.js, style.css (embedded)
+```
+
+## Key flows
+
+- **Command dispatch** (`bot.dispatch`): global commands first (`start`, `help`,
+  `app`, `trains`, `status`); otherwise split `cmd` on the first `_` →
+  `parsers[name].Handle(chatID, action, args)`. Empty reply = unknown command.
+- **Alerts**: parsers call `reg.Targets(parser, wantAlert)` and
+  `tg.Broadcast`/`SendTo`. GR alerts go only to the chat that owns the search;
+  re-alerts throttled by `ALERT_REPEAT`.
+- **GR train listing** (`gr.mergedTrains`): schedules/core is source of truth,
+  enriched with seats from ticket-search; either may fail alone.
+- **GR watch loop**: polls ticket-search every `CHECK_INTERVAL`, grouped by
+  route+date (`routeKey`) so one request serves many searches.
+- **Mini App auth**: client sends `Authorization: tma <initData>`; server
+  verifies the HMAC against the bot token and derives the chat id. Never trust a
+  chat id from the request body. initData max age 12h.
+- **Mini App only exists if** `WEBAPP_URL` or `WEBAPP_TUNNEL_METRICS` is set
+  **and** the gr parser is enabled. Fixed `WEBAPP_URL` wins; otherwise the URL is
+  discovered from cloudflared (`--metrics` → `GET /quicktunnel`) and stays ""
+  until found (`/app` then replies "still starting").
+
+## Build / test / run
+
+```sh
+go build ./...
+go vet ./...
+go test ./...          # tests in internal/gr and internal/webapp
+cp .env.example .env   # then fill TELEGRAM_BOT_TOKEN etc.
+./run.sh               # local: bot + tunnel, foreground (start/stop for background)
+docker compose up -d --build   # anywhere with Docker
+go run .               # bare bot, no tunnel (Mini App only if WEBAPP_URL set)
+```
+
+The bot needs `TELEGRAM_BOT_TOKEN` and at least one configured parser; a parser
+with missing/invalid config is skipped with a log warning. Mini App needs a
+public HTTPS URL — `run.sh` / compose provide one via cloudflared automatically.
+
+Only one `getUpdates` listener per token can run — don't start a second bot
+instance against the same token while one is running (Telegram returns 409).
+
+## Config (env, see `.env.example`)
+
+- Shared: `TELEGRAM_BOT_TOKEN` (required), `TELEGRAM_CHAT_ID` (optional bootstrap
+  subscriber), `SUBSCRIBERS_FILE`, `DISABLED_PARSERS` (comma-separated),
+  `WEBAPP_URL`, `WEBAPP_TUNNEL_METRICS`, `WEBAPP_ADDR` (default `:8090`).
+- Nike: `GROUP_KEY`, `STYLE_COLOR`, `TARGET_SIZES`, `MARKETPLACE`, `LANGUAGE`,
+  `POLL_INTERVAL`, `NOTIFY_ON_START`.
+- GR: `GR_SEARCHES_FILE`, `ROUTE_TYPE`, `PASSENGERS`, `CHILD_PASSENGERS`,
+  `DISABLED_PASSENGERS`, `CHECK_INTERVAL`, `ALERT_REPEAT`, `HEARTBEAT_EVERY`,
+  optional request overrides `API_CURL_FILE` > `API_URL`/`API_METHOD`/`API_BODY`/
+  `API_HEADERS_JSON`.
+
+When adding an env var: read it in the package's `loadConfig`, add it to
+`.env.example` with a comment, and mention it in README if user-facing.
+
+## Conventions
+
+- One package per parser under `internal/<name>`, constructor
+  `New(reg *subs.Registry, t *tg.Telegram) (*T, error)` returning an error when
+  config is missing; register it in `bot.New`. Commands are `/<name>_<action>`;
+  update `bot.helpText` and README's command list when adding commands.
+- Parsers are independent: `bot.runSafe` recovers panics per parser. Keep
+  shared state behind mutexes (`subs.Registry`, `gr.store` already are).
+- Persisted state is plain JSON files written on mutation; keep JSON field tags
+  stable (existing user data depends on them). Runtime-only fields use `json:"-"`.
+- Logging via std `log`; package prefixes like `[webapp]`. User-facing text is
+  emoji-led, short, English.
+- Comments explain *why* (package docs at top of each file are thorough — keep
+  that style). Stdlib-first; don't add dependencies without a reason.
+- Tests are table/fixture style against real captured responses in
+  `testdata/`; add a fixture rather than hitting live APIs in tests.
+- Dates are `YYYY-MM-DD` strings (compared lexically), times `HH:MM`; GR uses
+  Tbilisi local time. Direction tokens: `tb` = Tbilisi→Batumi, `bt` = Batumi→Tbilisi.
+  Station codes: ticket-search `56014`/`57151`, schedules/core `98`/`309`.
+
+## Do not commit
+
+- `.env` (gitignored; holds the real bot token).
+- `data/`, `.run/`, `subscribers.json`, `gr_searches.json` — runtime state with
+  real chat ids and local run files (all gitignored).
+
+## Known gaps / current state (as of 2026-12-25)
+
+- No tests for `bot`, `nike`, `subs`, `tg`.
+- Nike is still configured process-wide via env (one product for all chats);
+  roadmap is per-chat `/nike_watch` like GR.
+- Mini App covers GR only. Quick-tunnel URL changes on every tunnel restart
+  (handled automatically). `run.sh` doesn't auto-start after reboot; compose
+  does (`restart: unless-stopped`).

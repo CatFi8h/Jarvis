@@ -21,30 +21,30 @@ a date → tap a train from the live list to start watching it. Active watches a
 managed in the same app (check now / stop / book link); seat alerts still arrive
 as chat messages from the watcher loop.
 
-Setup:
+Telegram requires the app to be served over **public HTTPS**. Both ways of
+running below start a cloudflared quick tunnel and the bot discovers its random
+URL by itself (via cloudflared's `--metrics` `/quicktunnel` endpoint), so
+there's nothing to paste into `.env`. If the tunnel restarts with a new URL the
+bot picks it up within a minute and re-points the menu button.
 
-1. Telegram requires the app to be served over **public HTTPS**. The bot serves
-   it on `WEBAPP_ADDR` (default `:8090`); front that with a reverse proxy, or
-   for development a tunnel:
-
-   ```sh
-   cloudflared tunnel --url http://localhost:8090
-   # or: ngrok http 8090
-   ```
-
-2. Set `WEBAPP_URL=https://<your-public-host>` in `.env` and restart.
+For a stable URL (your own domain behind Caddy/nginx, a Cloudflare named
+tunnel, ngrok static domain…) set `WEBAPP_URL=https://…` in `.env` and run with
+`NO_TUNNEL=1 ./run.sh`; a fixed `WEBAPP_URL` always wins over discovery.
 
 The bot then sets its menu button (next to the message input) to open the app,
 and `/app` (or `/start`) sends an "Open Train Watch" button. Requests are
 authenticated with the Mini App `initData` signature, so the backend knows the
-Telegram user without any login. Unset `WEBAPP_URL` disables the app; text
-commands keep working either way.
+Telegram user without any login. With neither `WEBAPP_URL` nor
+`WEBAPP_TUNNEL_METRICS` set the app is off; text commands keep working either way.
 
 ## Layout
 
 ```
-main.go                # config, Telegram listener, command dispatch
+main.go                # entrypoint
+run.sh                 # local runner (bot + quick tunnel)
+Dockerfile, docker-compose.yml
 internal/
+  bot/                 # config, parser wiring, command dispatch, tunnel URL discovery
   tg/                  # Telegram Bot API client (send + long-poll + web_app buttons)
   subs/                # per-chat, per-parser subscriber registry (JSON-persisted)
   parser/              # Parser interface (Name/Run/Handle/StatusLine)
@@ -55,13 +55,42 @@ internal/
 
 ## Run
 
+First time: `cp .env.example .env` and fill in `TELEGRAM_BOT_TOKEN` (plus each
+parser's config). State lives in `data/` (`subscribers.json`,
+`gr_searches.json`).
+
+### On this machine — `./run.sh`
+
+Needs Go and `cloudflared` (on `PATH` or at `~/bin/cloudflared`).
+
 ```sh
-cp .env.example .env    # fill in TELEGRAM_BOT_TOKEN + each parser's config
-go run .
+./run.sh            # foreground; Ctrl-C stops bot + tunnel
+./run.sh start      # background (logs in .run/jarvis.log)
+./run.sh stop | restart | status | logs
 ```
 
-A parser whose required config is missing is skipped with a warning, so you can
-run just one. The bot needs at least one configured parser.
+### Anywhere with Docker — `docker compose`
+
+Runs the bot and a cloudflared tunnel as two containers; works the same on a
+laptop or a VPS. `restart: unless-stopped` brings it back after crashes and
+reboots (as long as Docker starts on boot).
+
+```sh
+docker compose up -d --build   # start / update after code changes
+docker compose logs -f bot     # watch logs
+docker compose down            # stop
+```
+
+To move to a server: copy the repo, `.env` and `data/`, then `docker compose up -d --build`.
+
+Only one copy of the bot may run per token (Telegram allows a single
+`getUpdates` listener) — stop the local one before starting it elsewhere.
+
+### Turning parsers off
+
+A parser whose config is missing is skipped with a warning. To switch one off
+even though it's configured, list it in `DISABLED_PARSERS` (e.g.
+`DISABLED_PARSERS=nike`). The bot needs at least one parser running.
 
 ## Telegram commands
 
@@ -90,5 +119,6 @@ Subscriptions and per-chat flags persist to `SUBSCRIBERS_FILE`
 
 ## Roadmap
 
-GR now takes its searches from Telegram. Next: same for nike (e.g.
+GR now takes its searches from Telegram. Nike is currently disabled
+(`DISABLED_PARSERS=nike`). Next: same for nike (e.g.
 `/nike_watch <group> <style> <sizes>`) instead of the process-wide env config.
