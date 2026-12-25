@@ -64,6 +64,18 @@ func (q *Queries) CountActiveWatchesByUser(ctx context.Context, arg CountActiveW
 	return count, err
 }
 
+const countAllActiveWatchesByUser = `-- name: CountAllActiveWatchesByUser :one
+SELECT count(*) FROM watches WHERE user_id = $1 AND status = 'active'
+`
+
+// All providers: quotas count every active watch of the user.
+func (q *Queries) CountAllActiveWatchesByUser(ctx context.Context, userID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countAllActiveWatchesByUser, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createWatch = `-- name: CreateWatch :one
 
 INSERT INTO watches (user_id, provider, params, target_key, expires_on)

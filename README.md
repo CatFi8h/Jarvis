@@ -164,6 +164,14 @@ List them in `DISABLED_PROVIDERS` (e.g. `DISABLED_PROVIDERS=nike`; the old
 `DISABLED_PARSERS` still works). Nike's commands are also skipped when its
 product env vars are missing. The bot needs at least one provider running.
 
+### Accounts, admins, quotas
+
+Users are identified by Telegram. The Mini App signs every request with
+Telegram's initData; the web (from T08) logs in with the Telegram Login Widget
+and gets a session cookie. `ADMIN_TELEGRAM_IDS` (comma-separated user ids)
+makes those users admins. Each plan has a quota of active watches
+(`quota.free.max_active_watches`, default 5, in `app_settings`).
+
 ### Intervals, rate limits, heartbeat
 
 These live in the `app_settings` table (changes apply within 30 s, no restart):

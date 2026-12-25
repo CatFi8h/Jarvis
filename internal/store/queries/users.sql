@@ -59,3 +59,12 @@ RETURNING *;
 
 -- name: ClearBlockedBot :exec
 UPDATE users SET blocked_bot_at = NULL WHERE id = @id;
+
+-- name: SetUserRole :exec
+UPDATE users SET role = @role WHERE id = @id;
+
+-- name: BanUser :exec
+UPDATE users SET banned_at = now() WHERE id = @id;
+
+-- name: UnbanUser :exec
+UPDATE users SET banned_at = NULL WHERE id = @id;

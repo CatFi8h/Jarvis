@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jarvis-bot/internal/auth"
 	"jarvis-bot/internal/gr"
 	"jarvis-bot/internal/i18n"
 	"jarvis-bot/internal/nike"
@@ -69,6 +70,7 @@ type Bot struct {
 	commands map[string]Commands
 	sched    *watch.Scheduler
 	sender   *notify.Sender
+	sessions *store.Sessions // expired-session cleanup job
 
 	web           *webapp.Server // Mini App backend; nil when the Mini App is off
 	webURL        atomic.Value   // string: public HTTPS URL of the Mini App ("" until known)
@@ -89,8 +91,10 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 	log := logger()
 	token := cfg.Telegram.Token
 
-	users := store.NewUsers(pool)
+	users := store.NewUsers(pool).WithAdmins(cfg.Telegram.AdminIDs)
 	watches := store.NewWatches(pool)
+	settings := store.NewSettings(pool)
+	quotas := auth.NewQuotas(watches, settings)
 	tgc := &tg.Telegram{Token: token, HTTP: &http.Client{Timeout: 20 * time.Second}}
 
 	disabled := cfg.Providers.Disabled
@@ -114,16 +118,16 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 
 	sched := watch.NewScheduler(watch.NewRegistry(providers...),
 		watch.NewPGStore(watches, store.NewPolls(pool), store.NewNotifications(pool)),
-		watch.SettingsFrom{S: store.NewSettings(pool)}, nil)
+		watch.SettingsFrom{S: settings}, nil)
 
 	commands := map[string]Commands{}
 	var grApp *gr.App
 	if grp != nil {
-		grApp = gr.New(grp, gr.NewDBStore(users, watches), sched)
+		grApp = gr.New(grp, gr.NewDBStore(users, watches, quotas), sched)
 		commands[grApp.Name()] = grApp
 	}
 	if nikeOn {
-		if app, err := nike.New(cfg.Nike, nike.NewDBStore(cfg.Nike, users, watches), sched); err != nil {
+		if app, err := nike.New(cfg.Nike, nike.NewDBStore(cfg.Nike, users, watches, quotas), sched); err != nil {
 			// The provider still polls existing nike watches; only new
 			// subscriptions need the product config.
 			log.Warn("nike commands disabled", "err", err)
@@ -146,7 +150,8 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 		}
 	}
 
-	b := &Bot{tg: tgc, pool: pool, users: users, watches: watches, commands: commands, sched: sched}
+	b := &Bot{tg: tgc, pool: pool, users: users, watches: watches, commands: commands, sched: sched,
+		sessions: store.NewSessions(pool)}
 	b.webURL.Store("")
 	b.sender = notify.New(store.NewOutbox(pool), tgc, b.appURL)
 
@@ -158,7 +163,8 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 		if grApp == nil {
 			log.Warn("webapp disabled: Mini App is configured but gr is not")
 		} else {
-			b.web = webapp.New(cfg.WebApp.Addr, token, grApp)
+			authSvc := auth.NewService(token, users, store.NewSessions(pool), store.NewAudit(pool))
+			b.web = webapp.New(cfg.WebApp.Addr, authSvc, grApp)
 			if webURL != "" {
 				b.webURL.Store(webURL)
 			} else {
@@ -184,7 +190,7 @@ func (b *Bot) Run(ctx context.Context) {
 // lead runs the single-instance parts until lctx ends.
 func (b *Bot) lead(lctx context.Context) {
 	var wg sync.WaitGroup
-	for name, fn := range map[string]func(context.Context){"scheduler": b.sched.Run, "sender": b.sender.Run} {
+	for name, fn := range map[string]func(context.Context){"scheduler": b.sched.Run, "sender": b.sender.Run, "jobs": b.runJobs} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -224,6 +230,29 @@ func runSafe(ctx context.Context, name string, fn func(context.Context)) {
 		}
 	}()
 	fn(ctx)
+}
+
+// runJobs runs periodic maintenance: expired sessions are deleted at start
+// and then daily.
+func (b *Bot) runJobs(ctx context.Context) {
+	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
+	for {
+		if b.sessions != nil {
+			n, err := b.sessions.DeleteExpired(ctx)
+			switch {
+			case err != nil && ctx.Err() == nil:
+				logger().Error("session cleanup", "err", err)
+			case n > 0:
+				logger().Info("deleted expired sessions", "count", n)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // stopWait bounds how long lead waits for background loops after ctx ends.

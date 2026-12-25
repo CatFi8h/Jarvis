@@ -69,6 +69,16 @@ docker-compose.yml       postgres (healthcheck, pgdata volume, 127.0.0.1:5432) +
 data/                    legacy JSON state (subscribers.json, gr_searches.json) for
                          `jarvis import-json`; gitignored
 internal/
+  auth/                  telegram.go VerifyInitData / VerifyLoginWidget (moved
+                         from webapp; widget key = SHA-256(token), 24 h);
+                         session.go Service: POST /api/v1/auth/telegram-webapp
+                         | telegram-login | logout, GET /api/v1/me; Middleware
+                         (tma header, else jarvis_session cookie; sliding 30 d;
+                         CSRF double submit X-CSRF-Token == jarvis_csrf for
+                         cookie mutations; banned → 403 account_banned),
+                         Principal, RequireUser/RequireAdmin, WriteError
+                         {"error":{"code","message"}}; quota.go Quotas
+                         (quota.<plan>.max_active_watches, QuotaError)
   platform/config/       the ONLY place env is read: Config{Telegram, Providers,
                          WebApp, GR, Nike, Log, DB}, defaults, validation collecting
                          all errors; Load(lookup) for tests, FromEnv() for main,
@@ -86,12 +96,17 @@ internal/
                          users.gr_subscribed/gr_muted/gr_heartbeat_off,
                          watches.warned_not_found; 0003 = nike settings;
                          0004 = watches.last_result_key/args,
-                         notifications.next_attempt_at)
+                         notifications.next_attempt_at; 0005 = sessions
+                         expiry index, quota.free.min_check_interval)
     queries/             sqlc SQL (users, watches, polls, notifications, app_settings)
     users.go             Users repo: UpsertFromTelegram (lang only on insert),
                          Ensure, ByID, ByTelegramID, SetLang, TouchLastSeen,
                          MarkBlockedBot, Unblock (+ resume paused watches),
-                         GR prefs + GRTargets, ImportLegacy
+                         GR prefs + GRTargets, ImportLegacy, WithAdmins
+                         (ADMIN_TELEGRAM_IDS → role admin on upsert), Ban /
+                         Unban (audited)
+    sessions.go          Sessions repo (SHA-256 token hash only), DeleteExpired
+    audit.go             Audit repo: Log(actor, action, entity, data), Recent
     watches.go           Watches repo (all user-scoped): Create, Get, ListActive*,
                          CountActiveByUser, Cancel, CancelAll, ExpireBefore,
                          UpdateResult, SetLastAlert, SetWarned, SetMuted, …;
@@ -216,9 +231,18 @@ internal/
   "⚠️ Storage problem". Cancel/expire set `watches.status`, rows are never deleted.
 - **GR train listing** (`providers/gr.Trains`): schedules/core is source of
   truth, enriched with seats from ticket-search; either may fail alone.
-- **Mini App auth**: client sends `Authorization: tma <initData>`; server
-  verifies the HMAC against the bot token and derives the chat id. Never trust a
-  chat id from the request body. initData max age 12h.
+- **Auth** (`internal/auth`): the Mini App sends `Authorization: tma <initData>`
+  (HMAC with the bot token, max age 12 h) on every request — no cookie, no
+  CSRF. The web logs in once (`/api/v1/auth/telegram-login` with Login Widget
+  fields, or `telegram-webapp` with initData) and gets `jarvis_session`
+  (HttpOnly, Secure, SameSite=Lax, 30-day sliding; only SHA-256 stored) +
+  `jarvis_csrf`; cookie mutations must send `X-CSRF-Token`. The principal
+  (user id, Telegram id, role, plan, lang) comes from the context — never trust
+  a user id from the request. Login, logout, ban, unban and admin promotion are
+  in `audit_log`. Expired sessions are deleted daily (leader job).
+- **Quotas**: `quota.<plan>.max_active_watches` (free = 5) is checked when a
+  watch is created (bot, Mini App, nike subscribe) over all providers →
+  `auth.QuotaError` / "quota_exceeded". The old fixed 10-per-chat limit is gone.
 - **Mini App only exists if** `WEBAPP_URL` or `WEBAPP_TUNNEL_METRICS` is set
   **and** gr is enabled. Fixed `WEBAPP_URL` wins; otherwise the URL is
   discovered from cloudflared (`--metrics` → `GET /quicktunnel`) and stays ""
@@ -250,7 +274,7 @@ instance against the same token while one is running (Telegram returns 409).
 ## Config (env, see `.env.example`)
 
 - Shared: `TELEGRAM_BOT_TOKEN` (required), `TELEGRAM_CHAT_ID` (optional bootstrap
-  subscriber), `DISABLED_PROVIDERS` (comma-separated; legacy `DISABLED_PARSERS`
+  subscriber), `ADMIN_TELEGRAM_IDS` (comma-separated user ids → admin role), `DISABLED_PROVIDERS` (comma-separated; legacy `DISABLED_PARSERS`
   still accepted),
   `WEBAPP_URL`, `WEBAPP_TUNNEL_METRICS`, `WEBAPP_ADDR` (default `:8090`),
   `LOG_FORMAT` (`text`|`json`), `LOG_LEVEL` (`debug`|`info`|`warn`|`error`).

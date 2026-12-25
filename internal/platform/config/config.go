@@ -58,8 +58,9 @@ type Config struct {
 
 // Telegram holds the shared bot settings.
 type Telegram struct {
-	Token           string // TELEGRAM_BOT_TOKEN, required
-	BootstrapChatID string // TELEGRAM_CHAT_ID, optional legacy subscriber
+	Token           string  // TELEGRAM_BOT_TOKEN, required
+	BootstrapChatID string  // TELEGRAM_CHAT_ID, optional legacy subscriber
+	AdminIDs        []int64 // ADMIN_TELEGRAM_IDS: these users become admins
 }
 
 // Providers controls which watch providers (and their commands) run.
@@ -143,6 +144,17 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c.Telegram = Telegram{
 		Token:           l.str("TELEGRAM_BOT_TOKEN", ""),
 		BootstrapChatID: l.str("TELEGRAM_CHAT_ID", ""),
+	}
+	for _, part := range strings.Split(l.str("ADMIN_TELEGRAM_IDS", ""), ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		id, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || id <= 0 {
+			l.fail(fmt.Sprintf("ADMIN_TELEGRAM_IDS: %q is not a Telegram user id", part))
+			continue
+		}
+		c.Telegram.AdminIDs = append(c.Telegram.AdminIDs, id)
 	}
 	if c.Telegram.Token == "" {
 		l.fail("TELEGRAM_BOT_TOKEN is required")

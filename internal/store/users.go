@@ -22,11 +22,44 @@ func NormalizeLang(code string) string {
 	return "en"
 }
 
+// Roles.
+const (
+	RoleUser  = "user"
+	RoleAdmin = "admin"
+)
+
 // Users is the users repository.
-type Users struct{ q *storedb.Queries }
+type Users struct {
+	q      *storedb.Queries
+	admins map[int64]bool // ADMIN_TELEGRAM_IDS: promoted to admin on upsert
+	audit  *Audit
+}
 
 // NewUsers returns a Users repository over db.
-func NewUsers(db DBTX) *Users { return &Users{q: storedb.New(db)} }
+func NewUsers(db DBTX) *Users { return &Users{q: storedb.New(db), audit: NewAudit(db)} }
+
+// WithAdmins makes UpsertFromTelegram/Ensure promote these Telegram ids to
+// admin (bootstrap from ADMIN_TELEGRAM_IDS). Removing an id from the list
+// doesn't demote: that's an explicit admin action.
+func (u *Users) WithAdmins(tgIDs []int64) *Users {
+	u.admins = map[int64]bool{}
+	for _, id := range tgIDs {
+		u.admins[id] = true
+	}
+	return u
+}
+
+func (u *Users) promote(ctx context.Context, usr User) (User, error) {
+	if !u.admins[usr.TelegramID] || usr.Role == RoleAdmin {
+		return usr, nil
+	}
+	if err := u.q.SetUserRole(ctx, storedb.SetUserRoleParams{ID: usr.ID, Role: RoleAdmin}); err != nil {
+		return usr, fmt.Errorf("promote admin: %w", err)
+	}
+	_ = u.audit.Log(ctx, nil, "user.promote_admin", fmt.Sprintf("user:%d", usr.ID), map[string]any{"source": "ADMIN_TELEGRAM_IDS"})
+	usr.Role = RoleAdmin
+	return usr, nil
+}
 
 // UpsertFromTelegram creates the user on first contact or refreshes their
 // Telegram profile (username, first name) and last_seen_at. lang is only used
@@ -42,7 +75,7 @@ func (u *Users) UpsertFromTelegram(ctx context.Context, tgID int64, username, fi
 	if err != nil {
 		return User{}, fmt.Errorf("upsert user %d: %w", tgID, err)
 	}
-	return usr, nil
+	return u.promote(ctx, usr)
 }
 
 // Ensure returns the user for tgID, creating a bare row if needed.
@@ -51,7 +84,23 @@ func (u *Users) Ensure(ctx context.Context, tgID int64) (User, error) {
 	if err != nil {
 		return User{}, fmt.Errorf("ensure user %d: %w", tgID, err)
 	}
-	return usr, nil
+	return u.promote(ctx, usr)
+}
+
+// Ban blocks a user from the API (and is audited). actor nil = system.
+func (u *Users) Ban(ctx context.Context, actor *int64, id int64, reason string) error {
+	if err := u.q.BanUser(ctx, id); err != nil {
+		return fmt.Errorf("ban user: %w", err)
+	}
+	return u.audit.Log(ctx, actor, "user.ban", fmt.Sprintf("user:%d", id), map[string]any{"reason": reason})
+}
+
+// Unban lifts a ban (audited).
+func (u *Users) Unban(ctx context.Context, actor *int64, id int64) error {
+	if err := u.q.UnbanUser(ctx, id); err != nil {
+		return fmt.Errorf("unban user: %w", err)
+	}
+	return u.audit.Log(ctx, actor, "user.unban", fmt.Sprintf("user:%d", id), nil)
 }
 
 // ByID returns a user by internal id.

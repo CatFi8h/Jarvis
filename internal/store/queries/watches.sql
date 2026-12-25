@@ -107,3 +107,7 @@ UPDATE watches SET status = 'paused' WHERE user_id = @user_id AND status = 'acti
 
 -- name: ResumeUserWatches :execrows
 UPDATE watches SET status = 'active' WHERE user_id = @user_id AND status = 'paused';
+
+-- name: CountAllActiveWatchesByUser :one
+-- All providers: quotas count every active watch of the user.
+SELECT count(*) FROM watches WHERE user_id = @user_id AND status = 'active';

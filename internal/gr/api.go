@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"jarvis-bot/internal/auth"
 	"jarvis-bot/internal/i18n"
 	grprov "jarvis-bot/internal/providers/gr"
 )
@@ -120,8 +121,9 @@ func (a *App) CreateSearch(chatID, dir, date, trainNum, depTime string) (SearchV
 
 	s, dup, err := a.addSearch(chatID, from, to, d, depTime, trainNum)
 	switch {
-	case errors.Is(err, errLimit):
-		return SearchView{}, fmt.Errorf("limit of %d active searches reached — cancel one first", maxSearchesPerChat)
+	case isQuota(err):
+		q, _ := auth.AsQuota(err)
+		return SearchView{}, userErr("quota_exceeded", "max", q.Limit)
 	case err != nil:
 		logger().Error("storage error", "op", "add search", "err", err)
 		return SearchView{}, errStorage

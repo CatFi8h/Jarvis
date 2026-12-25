@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"jarvis-bot/internal/auth"
 	"jarvis-bot/internal/store"
 	"jarvis-bot/internal/store/storetest"
 )
@@ -16,7 +17,7 @@ import (
 // chats can't touch each other's searches.
 func TestDBStoreRestartAndScoping(t *testing.T) {
 	d := storetest.New(t)
-	newStore := func() Store { return NewDBStore(store.NewUsers(d.Pool), store.NewWatches(d.Pool)) }
+	newStore := func() Store { return NewDBStore(store.NewUsers(d.Pool), store.NewWatches(d.Pool), nil) }
 	a, _ := newTestApp(t, nil)
 	a.store = newStore()
 
@@ -53,3 +54,23 @@ func TestDBStoreRestartAndScoping(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestQuotaInCommandsAndAPI(t *testing.T) {
+	d := storetest.New(t)
+	ctx := context.Background()
+	users, watches, settings := store.NewUsers(d.Pool), store.NewWatches(d.Pool), store.NewSettings(d.Pool)
+	_ = settings.Set(ctx, "quota.free.max_active_watches", 1)
+	a, _ := newTestApp(t, nil)
+	a.store = NewDBStore(users, watches, auth.NewQuotas(watches, settings))
+
+	date := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
+	if got := a.Handle("en", "50", "search", "tb "+date+" 804"); !strings.Contains(got, "started") {
+		t.Fatalf("first: %q", got)
+	}
+	if got := a.Handle("ru", "50", "search", "tb "+date+" 17:10"); !strings.Contains(got, "позволяет 1 активных") {
+		t.Fatalf("over quota (bot): %q", got)
+	}
+	if _, err := a.CreateSearch("50", "tb", date, "", "17:10"); err == nil || !strings.Contains(err.Error(), "allows 1 active watches") {
+		t.Fatalf("over quota (API): %v", err)
+	}
+}

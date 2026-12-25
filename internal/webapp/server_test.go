@@ -1,6 +1,7 @@
 package webapp
 
 import (
+	"jarvis-bot/internal/auth"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,7 +9,7 @@ import (
 )
 
 func TestRoutes(t *testing.T) {
-	s := New(":0", testToken, nil) // nil watcher: only static + auth-rejected paths hit
+	s := New(":0", auth.NewService("12345:TEST", nil, nil, nil), nil) // only static + auth-rejected paths hit
 	ts := httptest.NewServer(s.handler())
 	defer ts.Close()
 

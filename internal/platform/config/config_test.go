@@ -202,3 +202,13 @@ func TestLoadMigrate(t *testing.T) {
 		t.Fatalf("want DATABASE_URL error, got %v", err)
 	}
 }
+
+func TestAdminIDs(t *testing.T) {
+	c := mustLoad(t, map[string]string{"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x", "ADMIN_TELEGRAM_IDS": " 178954149, 42 ,"})
+	if len(c.Telegram.AdminIDs) != 2 || c.Telegram.AdminIDs[0] != 178954149 || c.Telegram.AdminIDs[1] != 42 {
+		t.Fatalf("admins %v", c.Telegram.AdminIDs)
+	}
+	if _, err := Load(env(map[string]string{"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x", "ADMIN_TELEGRAM_IDS": "igor"})); err == nil || !strings.Contains(err.Error(), "ADMIN_TELEGRAM_IDS") {
+		t.Fatalf("bad admin id: %v", err)
+	}
+}

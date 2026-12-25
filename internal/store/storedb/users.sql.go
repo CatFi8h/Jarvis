@@ -9,6 +9,15 @@ import (
 	"context"
 )
 
+const banUser = `-- name: BanUser :exec
+UPDATE users SET banned_at = now() WHERE id = $1
+`
+
+func (q *Queries) BanUser(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, banUser, id)
+	return err
+}
+
 const clearBlockedBot = `-- name: ClearBlockedBot :exec
 UPDATE users SET blocked_bot_at = NULL WHERE id = $1
 `
@@ -233,12 +242,35 @@ func (q *Queries) SetUserLang(ctx context.Context, arg SetUserLangParams) error 
 	return err
 }
 
+const setUserRole = `-- name: SetUserRole :exec
+UPDATE users SET role = $1 WHERE id = $2
+`
+
+type SetUserRoleParams struct {
+	Role string `json:"role"`
+	ID   int64  `json:"id"`
+}
+
+func (q *Queries) SetUserRole(ctx context.Context, arg SetUserRoleParams) error {
+	_, err := q.db.Exec(ctx, setUserRole, arg.Role, arg.ID)
+	return err
+}
+
 const touchLastSeen = `-- name: TouchLastSeen :exec
 UPDATE users SET last_seen_at = now() WHERE id = $1
 `
 
 func (q *Queries) TouchLastSeen(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, touchLastSeen, id)
+	return err
+}
+
+const unbanUser = `-- name: UnbanUser :exec
+UPDATE users SET banned_at = NULL WHERE id = $1
+`
+
+func (q *Queries) UnbanUser(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, unbanUser, id)
 	return err
 }
 

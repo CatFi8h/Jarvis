@@ -23,7 +23,8 @@ async function api(path, opts = {}) {
     },
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.error || ("HTTP " + res.status));
+  // Errors are {"error": "text"} (Mini App API) or {"error": {"code", "message"}} (auth, /api/v1).
+  if (!res.ok) throw new Error(body.error?.message || body.error || ("HTTP " + res.status));
   return body;
 }
 
