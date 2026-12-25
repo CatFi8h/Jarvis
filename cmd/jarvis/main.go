@@ -10,11 +10,13 @@
 //
 //	jarvis [serve]                  connect to Postgres, migrate (MIGRATE_ON_START), run the bot
 //	jarvis migrate up|down|status   manage the schema without starting the bot
+//	jarvis import-json [flags]      one-time move of the old JSON state into Postgres
 package main
 
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
@@ -26,6 +28,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"jarvis-bot/internal/bot"
+	"jarvis-bot/internal/importjson"
 	"jarvis-bot/internal/platform/config"
 	"jarvis-bot/internal/platform/db"
 	platformlog "jarvis-bot/internal/platform/log"
@@ -34,7 +37,9 @@ import (
 
 const usage = `usage:
   jarvis [serve]                  run the bot (default)
-  jarvis migrate up|down|status   manage the database schema`
+  jarvis migrate up|down|status   manage the database schema
+  jarvis import-json [--subscribers FILE] [--searches FILE] [--dry-run]
+                                  import subscribers.json / gr_searches.json`
 
 func main() {
 	_ = godotenv.Load() // optional; real env vars win over .env
@@ -51,6 +56,8 @@ func main() {
 		err = serve()
 	case "migrate":
 		err = migrate(args)
+	case "import-json":
+		err = importJSON(args)
 	case "help", "-h", "--help":
 		fmt.Println(usage)
 		return
@@ -84,7 +91,7 @@ func serve() error {
 		}
 	}
 
-	b, err := bot.New(cfg)
+	b, err := bot.New(cfg, pool)
 	if err != nil {
 		return err
 	}
@@ -149,4 +156,51 @@ func migrate(args []string) error {
 		return store.WriteStatus(os.Stdout, st)
 	}
 	return nil
+}
+
+func importJSON(args []string) error {
+	fs := flag.NewFlagSet("import-json", flag.ContinueOnError)
+	subs := fs.String("subscribers", "data/subscribers.json", "legacy subscriber registry (\"\" to skip)")
+	searches := fs.String("searches", "data/gr_searches.json", "legacy GR searches (\"\" to skip)")
+	dryRun := fs.Bool("dry-run", false, "show what would be imported, write nothing")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.MigrateFromEnv()
+	if err != nil {
+		return err
+	}
+	log := platformlog.Setup(cfg.Log).With("component", "import")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	pool, err := db.Open(ctx, cfg.DB)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	// The schema must exist; migrating here makes a fresh DB importable in one step.
+	if err := migrateUp(ctx, log, pool); err != nil {
+		return err
+	}
+	sum, err := importjson.Run(ctx, pool, importjson.Options{
+		SubscribersFile: *subs,
+		SearchesFile:    *searches,
+		DryRun:          *dryRun,
+		Today:           time.Now().In(tbilisi()).Format("2006-01-02"),
+	})
+	if err != nil {
+		return err
+	}
+	sum.Print(os.Stdout)
+	return nil
+}
+
+// tbilisi is GR's business time zone (dates of searches are local dates).
+func tbilisi() *time.Location {
+	loc, err := time.LoadLocation("Asia/Tbilisi")
+	if err != nil {
+		return time.FixedZone("GET", 4*60*60) // UTC+4, no DST
+	}
+	return loc
 }

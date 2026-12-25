@@ -97,7 +97,7 @@ func TestMigrateUserSettingsDown(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("%d tables left after down to 0", n)
 	}
-	if ran, err := store.MigrateUp(ctx, d.SQL); err != nil || ran != 1 {
+	if ran, err := store.MigrateUp(ctx, d.SQL); err != nil || ran != len(st) {
 		t.Fatalf("re-up: ran=%d err=%v", ran, err)
 	}
 }

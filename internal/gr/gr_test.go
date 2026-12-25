@@ -1,8 +1,19 @@
 package gr
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"jarvis-bot/internal/tg"
 )
 
 // testdata/response.json is a real gr.com.ge ticket-search response for
@@ -96,43 +107,121 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
-func TestStoreLifecycle(t *testing.T) {
-	path := t.TempDir() + "/searches.json"
-	st := newStore(path)
+// sentMessages captures Telegram sendMessage calls (chat_id → texts) without
+// touching the network.
+type sentMessages struct {
+	mu   sync.Mutex
+	byID map[string][]string
+}
 
-	a := st.Add(Search{ChatID: "1", FromCode: tbilisiCode, ToCode: batumiCode, Date: "2030-01-02", DepTime: "06:00"})
-	b := st.Add(Search{ChatID: "1", FromCode: tbilisiCode, ToCode: batumiCode, Date: "2030-01-02", DepTime: "08:00"})
-	c := st.Add(Search{ChatID: "2", FromCode: batumiCode, ToCode: tbilisiCode, Date: "2030-01-03", TrainNum: "802"})
-	if a.ID == b.ID || b.ID == c.ID {
-		t.Fatal("ids must be unique")
+func (s *sentMessages) RoundTrip(r *http.Request) (*http.Response, error) {
+	var body struct {
+		ChatID string `json:"chat_id"`
+		Text   string `json:"text"`
 	}
-	if got := st.CountForChat("1"); got != 2 {
-		t.Errorf("chat 1 count = %d, want 2", got)
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	s.mu.Lock()
+	s.byID[body.ChatID] = append(s.byID[body.ChatID], body.Text)
+	s.mu.Unlock()
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Header: http.Header{}}, nil
+}
+
+func TestCommandsAreChatScoped(t *testing.T) {
+	w := newMergeWatcher(t)
+	ctx := context.Background()
+	st := w.store.(*memStore)
+	a, _ := st.AddSearch(ctx, Search{ChatID: "1", FromCode: tbilisiCode, ToCode: batumiCode, Date: "2030-01-02", DepTime: "06:00"})
+	b, _ := st.AddSearch(ctx, Search{ChatID: "2", FromCode: batumiCode, ToCode: tbilisiCode, Date: "2030-01-03", TrainNum: "802"})
+
+	if got := w.Handle("1", "cancel", strconv.FormatInt(b.ID, 10)); !strings.Contains(got, "not found") {
+		t.Errorf("chat 1 cancelling chat 2's search: %q", got)
+	}
+	if got := w.Handle("1", "list", ""); !strings.Contains(got, "#"+strconv.FormatInt(a.ID, 10)) || strings.Contains(got, "#"+strconv.FormatInt(b.ID, 10)) {
+		t.Errorf("chat 1 list shows wrong searches: %q", got)
+	}
+	if got := w.Handle("1", "cancel", strconv.FormatInt(a.ID, 10)); !strings.Contains(got, "cancelled") {
+		t.Errorf("own cancel: %q", got)
+	}
+	if got := w.Handle("2", "cancel", "all"); !strings.Contains(got, "Cancelled 1") {
+		t.Errorf("cancel all: %q", got)
 	}
 
-	// Persistence: reload from disk.
-	st2 := newStore(path)
-	if got := len(st2.Snapshot()); got != 3 {
-		t.Fatalf("reloaded %d searches, want 3", got)
+	_ = w.Handle("1", "start", "")
+	_ = w.Handle("1", "stop", "")
+	if p, _ := st.Prefs(ctx, "1"); !p.Subscribed || !p.Muted {
+		t.Errorf("after /gr_stop prefs = %+v", p)
 	}
-	d := st2.Add(Search{ChatID: "2", FromCode: batumiCode, ToCode: tbilisiCode, Date: "2030-01-04", DepTime: "14:00"})
-	if d.ID <= c.ID {
-		t.Errorf("id after reload = %d, must be > %d", d.ID, c.ID)
+	_ = w.Handle("1", "heartbeat_off", "")
+	if p, _ := st.Prefs(ctx, "1"); !p.HeartbeatOff {
+		t.Errorf("after /gr_heartbeat_off prefs = %+v", p)
 	}
+}
 
-	// A chat can only remove its own searches.
-	if _, ok := st2.Remove("1", c.ID); ok {
-		t.Error("chat 1 must not remove chat 2's search")
+// withSeats serves the real ticket-search fixture with free seats added to
+// N804 (the captured response is sold out), so the alert path runs.
+func withSeats(t *testing.T, w *Watcher) {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/response.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := st2.Remove("1", a.ID); !ok {
-		t.Error("chat 1 should remove its own search")
+	var doc [][]map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
 	}
-	exp := st2.ExpireBefore("2030-01-04")
-	if len(exp) != 2 { // b (01-02) and c (01-03)
-		t.Errorf("expired %d, want 2", len(exp))
+	for _, r := range doc[0] {
+		if r["rideNumber"] == float64(804) {
+			r["availableSeatsClasses"] = []any{map[string]any{
+				"availableNumberOfSeats": 3,
+				"seatClass":              map[string]any{"code": "E", "name": "Economy"},
+				"priceOfSeats":           map[string]any{"amount": 35, "currencyCode": "GEL"},
+			}}
+		}
 	}
-	if n := st2.RemoveAll("2"); n != 1 {
-		t.Errorf("RemoveAll chat 2 = %d, want 1", n)
+	body, _ := json.Marshal(doc)
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { _, _ = rw.Write(body) }))
+	t.Cleanup(srv.Close)
+	w.cfg.APIEndpoint = srv.URL
+}
+
+func TestAlertsReachOwnerChat(t *testing.T) {
+	w := newMergeWatcher(t)
+	withSeats(t, w)
+	sent := &sentMessages{byID: map[string][]string{}}
+	w.tg = &tg.Telegram{Token: "test", HTTP: &http.Client{Transport: sent}}
+	w.cfg.AlertRepeat = time.Hour
+	ctx := context.Background()
+	st := w.store.(*memStore)
+
+	date := time.Now().AddDate(0, 0, 1).Format("2006-01-02") // not expired
+	for _, chat := range []string{"10", "20", "30"} {
+		_ = st.Subscribe(ctx, chat)
+	}
+	_ = st.SetMuted(ctx, "30", true)
+	own, _ := st.AddSearch(ctx, Search{ChatID: "10", FromCode: tbilisiCode, ToCode: batumiCode, Date: date, TrainNum: "804"})
+	_, _ = st.AddSearch(ctx, Search{ChatID: "30", FromCode: tbilisiCode, ToCode: batumiCode, Date: date, TrainNum: "804"})
+
+	results := w.checkAll(true)
+	if len(results) != 2 {
+		t.Fatalf("checked %d searches, want 2", len(results))
+	}
+	if !results[0].available || results[0].total != 3 {
+		t.Fatalf("N804 should have 3 free seats: %+v", results[0])
+	}
+	if len(sent.byID["10"]) != 1 || !strings.Contains(sent.byID["10"][0], "N804") {
+		t.Errorf("owner chat 10 got %q", sent.byID["10"])
+	}
+	if len(sent.byID["20"]) != 0 || len(sent.byID["30"]) != 0 {
+		t.Errorf("non-owner / muted chats got messages: %v", sent.byID)
+	}
+	// Result and alert time persisted; a second poll within AlertRepeat is quiet.
+	got, _ := st.ChatSearches(ctx, "10")
+	if got[0].ID != own.ID || !got[0].Available || got[0].LastAlert.IsZero() {
+		t.Errorf("persisted state: %+v", got[0])
+	}
+	w.checkAll(true)
+	if len(sent.byID["10"]) != 1 {
+		t.Errorf("re-alert within AlertRepeat: %d messages", len(sent.byID["10"]))
 	}
 }
 

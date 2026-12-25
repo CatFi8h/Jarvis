@@ -9,8 +9,6 @@ FROM alpine:3.22
 RUN apk add --no-cache ca-certificates tzdata
 COPY --from=build /jarvis /usr/local/bin/jarvis
 WORKDIR /data
-ENV SUBSCRIBERS_FILE=/data/subscribers.json \
-    GR_SEARCHES_FILE=/data/gr_searches.json \
-    WEBAPP_ADDR=:8090
+ENV WEBAPP_ADDR=:8090
 EXPOSE 8090
 ENTRYPOINT ["jarvis"]

@@ -1,8 +1,9 @@
 # Run anywhere with Docker:  docker compose up -d --build
 # Bot + Postgres + a cloudflared quick tunnel for the Mini App. The bot
 # discovers the tunnel's random URL itself, so .env needs no WEBAPP_URL.
-# Postgres data lives in the named volume `pgdata`; JSON state (subscribers,
-# searches) still lives in ./data until T03. restart: unless-stopped brings
+# All state lives in Postgres (named volume `pgdata`). ./data is mounted at
+# /data (the bot's working dir) for an optional request.curl and for
+# `jarvis import-json` of the old JSON files. restart: unless-stopped brings
 # everything back after a crash or reboot (as long as Docker starts on boot).
 #
 # Local dev without the bot: docker compose up -d postgres  (or: make db-up)
@@ -31,8 +32,6 @@ services:
     environment:
       # Inside compose the DB is the `postgres` service, whatever .env says.
       DATABASE_URL: postgres://jarvis:${POSTGRES_PASSWORD}@postgres:5432/jarvis?sslmode=disable
-      SUBSCRIBERS_FILE: /data/subscribers.json
-      GR_SEARCHES_FILE: /data/gr_searches.json
       WEBAPP_ADDR: ":8090"
       WEBAPP_URL: ""
       WEBAPP_TUNNEL_METRICS: http://tunnel:20241

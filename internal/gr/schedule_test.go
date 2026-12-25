@@ -1,6 +1,7 @@
 package gr
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,7 +82,7 @@ func newMergeWatcher(t *testing.T) *Watcher {
 			Passengers:       "1",
 		},
 		client: &http.Client{Timeout: 5 * time.Second},
-		store:  newStore(filepath.Join(t.TempDir(), "s.json")),
+		store:  newMemStore(),
 	}
 }
 
@@ -183,7 +184,7 @@ func TestMergedTrainsScheduleDown(t *testing.T) {
 
 func TestMergedTrainsWatchedMark(t *testing.T) {
 	w := newMergeWatcher(t)
-	w.store.Add(Search{ChatID: "chat1", FromCode: tbilisiCode, ToCode: batumiCode,
+	_, _ = w.store.AddSearch(context.Background(), Search{ChatID: "chat1", FromCode: tbilisiCode, ToCode: batumiCode,
 		Date: "2026-09-08", TrainNum: "804", DepTime: "17:10"})
 
 	trains, err := w.mergedTrains("chat1", tbilisiCode, batumiCode, "2026-09-08")

@@ -1,0 +1,81 @@
+-- Every read joins users for telegram_id: callers address users by chat.
+
+-- name: CreateWatch :one
+INSERT INTO watches (user_id, provider, params, target_key, expires_on)
+VALUES (@user_id, @provider, @params, @target_key, sqlc.narg(expires_on))
+RETURNING *;
+
+-- name: ImportWatch :one
+-- Legacy JSON import: keeps the original created/alert timestamps.
+INSERT INTO watches (user_id, provider, params, target_key, expires_on,
+                     created_at, last_alert_at, warned_not_found)
+VALUES (@user_id, @provider, @params, @target_key, sqlc.narg(expires_on),
+        @created_at, sqlc.narg(last_alert_at), @warned_not_found)
+RETURNING *;
+
+-- name: GetWatch :one
+-- Always scoped to the owner: another user's id behaves like a missing one.
+SELECT sqlc.embed(w), u.telegram_id
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE w.user_id = @user_id AND w.id = @id;
+
+-- name: ListActiveWatchesByUser :many
+SELECT sqlc.embed(w), u.telegram_id
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE w.user_id = @user_id AND w.provider = @provider AND w.status = 'active'
+ORDER BY w.id;
+
+-- name: CountActiveWatchesByUser :one
+SELECT count(*) FROM watches
+WHERE user_id = @user_id AND provider = @provider AND status = 'active';
+
+-- name: ListActiveWatches :many
+SELECT sqlc.embed(w), u.telegram_id
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE w.provider = @provider AND w.status = 'active'
+ORDER BY w.id;
+
+-- name: FindActiveWatchByParams :one
+SELECT sqlc.embed(w), u.telegram_id
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE w.user_id = @user_id AND w.provider = @provider AND w.status = 'active'
+  AND w.params = @params
+ORDER BY w.id
+LIMIT 1;
+
+-- name: CancelWatch :one
+UPDATE watches SET status = 'cancelled'
+WHERE user_id = @user_id AND id = @id AND status = 'active'
+RETURNING id;
+
+-- name: CancelAllWatches :execrows
+UPDATE watches SET status = 'cancelled'
+WHERE user_id = @user_id AND provider = @provider AND status = 'active';
+
+-- name: ExpireWatchesBefore :many
+-- Marks active watches dated before @before as expired and returns their ids
+-- so owners can be told.
+UPDATE watches SET status = 'expired'
+WHERE status = 'active' AND expires_on < @before::date
+RETURNING id;
+
+-- name: ListWatchesByIDs :many
+SELECT sqlc.embed(w), u.telegram_id
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE w.id = ANY(@ids::bigint[])
+ORDER BY w.id;
+
+-- name: UpdateWatchResult :exec
+UPDATE watches SET last_result = @last_result, available = @available WHERE id = @id;
+
+-- name: SetWatchLastAlert :exec
+UPDATE watches SET last_alert_at = @last_alert_at WHERE id = @id;
+
+-- name: SetWatchWarned :exec
+UPDATE watches SET warned_not_found = @warned WHERE id = @id;
+
+-- name: SetWatchMuted :execrows
+UPDATE watches SET muted = @muted WHERE user_id = @user_id AND id = @id;
+
+-- name: SetWatchHeartbeatOff :execrows
+UPDATE watches SET heartbeat_off = @heartbeat_off WHERE user_id = @user_id AND id = @id;

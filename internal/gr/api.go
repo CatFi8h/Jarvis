@@ -6,6 +6,7 @@ package gr
 // fetch primitives.
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -45,7 +46,7 @@ type TrainInfo struct {
 	Origin     string          `json:"origin,omitempty"` // set when DepTime is the train's origin, not the searched station
 	Classes    []SeatClassInfo `json:"classes"`
 	Watched    bool            `json:"watched"` // chat already has a search for it
-	WatchID    int             `json:"watch_id,omitempty"`
+	WatchID    int64           `json:"watch_id,omitempty"`
 }
 
 // trainFromRide maps a ticket-search ride to a TrainInfo (seats known).
@@ -121,7 +122,13 @@ func (w *Watcher) mergedTrains(chatID, from, to, date string) ([]TrainInfo, erro
 
 	sort.Slice(trains, func(i, j int) bool { return trains[i].DepTime < trains[j].DepTime })
 
-	mine := w.store.ForChat(chatID)
+	// Mark trains the chat already watches; a storage hiccup only loses the 👁.
+	ctx, cancel := opCtx()
+	defer cancel()
+	mine, err := w.store.ChatSearches(ctx, chatID)
+	if err != nil {
+		logger().Error("storage error", "op", "list searches", "err", err)
+	}
 	for i := range trains {
 		t := &trains[i]
 		for j := range mine {
@@ -159,7 +166,7 @@ func (w *Watcher) TrainsFor(chatID, dir, date string) (route string, trains []Tr
 
 // SearchView is one active search rendered for the Mini App.
 type SearchView struct {
-	ID         int    `json:"id"`
+	ID         int64  `json:"id"`
 	Route      string `json:"route"`
 	Dir        string `json:"dir"` // "tb" | "bt"
 	Date       string `json:"date"`
@@ -190,14 +197,24 @@ func (w *Watcher) searchView(s *Search) SearchView {
 	}
 }
 
+// errStorage is the user-facing error for persistence failures (details are
+// logged, not shown).
+var errStorage = errors.New("storage problem — please try again in a moment")
+
 // SearchList returns the chat's active searches.
-func (w *Watcher) SearchList(chatID string) []SearchView {
-	list := w.store.ForChat(chatID)
+func (w *Watcher) SearchList(chatID string) ([]SearchView, error) {
+	ctx, cancel := opCtx()
+	defer cancel()
+	list, err := w.store.ChatSearches(ctx, chatID)
+	if err != nil {
+		logger().Error("storage error", "op", "list searches", "err", err)
+		return nil, errStorage
+	}
 	out := make([]SearchView, 0, len(list))
 	for i := range list {
 		out = append(out, w.searchView(&list[i]))
 	}
-	return out
+	return out, nil
 }
 
 // CreateSearch validates and registers a new watch for the chat, runs an
@@ -219,59 +236,57 @@ func (w *Watcher) CreateSearch(chatID, dir, date, trainNum, depTime string) (Sea
 		depTime = normHHMM(depTime)
 	}
 
-	for _, ex := range w.store.ForChat(chatID) {
-		if ex.FromCode == from && ex.Date == d && ex.DepTime == depTime && ex.TrainNum == trainNum {
-			return SearchView{}, fmt.Errorf("you already watch this train (search #%d)", ex.ID)
-		}
-	}
-	if w.store.CountForChat(chatID) >= maxSearchesPerChat {
+	s, dup, err := w.addSearch(chatID, from, to, d, depTime, trainNum)
+	switch {
+	case errors.Is(err, errLimit):
 		return SearchView{}, fmt.Errorf("limit of %d active searches reached — cancel one first", maxSearchesPerChat)
+	case err != nil:
+		logger().Error("storage error", "op", "add search", "err", err)
+		return SearchView{}, errStorage
+	case dup:
+		return SearchView{}, fmt.Errorf("you already watch this train (search #%d)", s.ID)
 	}
-
-	w.reg.Subscribe(chatID, name)
-	s := w.store.Add(Search{
-		ChatID:   chatID,
-		FromCode: from,
-		ToCode:   to,
-		Date:     d,
-		DepTime:  depTime,
-		TrainNum: trainNum,
-	})
 
 	rides, ferr := w.fetchRides(from, to, d)
-	w.evaluate(s, rides, ferr)
-
-	// Re-read for the updated LastResult/Available.
-	for _, cur := range w.store.ForChat(chatID) {
-		if cur.ID == s.ID {
-			return w.searchView(&cur), nil
-		}
-	}
-	return w.searchView(&s), nil
+	res := w.evaluate(s, rides, ferr)
+	return w.searchView(&res.search), nil
 }
 
+// ErrSearchNotFound means the id is not one of the chat's active searches.
+var ErrSearchNotFound = errors.New("search not found")
+
 // DeleteSearch cancels one of the chat's searches.
-func (w *Watcher) DeleteSearch(chatID string, id int) error {
-	if _, ok := w.store.Remove(chatID, id); !ok {
-		return fmt.Errorf("search #%d not found", id)
+func (w *Watcher) DeleteSearch(chatID string, id int64) error {
+	ctx, cancel := opCtx()
+	defer cancel()
+	_, ok, err := w.store.CancelSearch(ctx, chatID, id)
+	if err != nil {
+		logger().Error("storage error", "op", "cancel", "err", err)
+		return errStorage
+	}
+	if !ok {
+		return fmt.Errorf("search #%d: %w", id, ErrSearchNotFound)
 	}
 	return nil
 }
 
 // CheckSearch polls one search right now and returns its fresh state.
-func (w *Watcher) CheckSearch(chatID string, id int) (SearchView, error) {
-	for _, s := range w.store.ForChat(chatID) {
+func (w *Watcher) CheckSearch(chatID string, id int64) (SearchView, error) {
+	ctx, cancel := opCtx()
+	defer cancel()
+	list, err := w.store.ChatSearches(ctx, chatID)
+	if err != nil {
+		logger().Error("storage error", "op", "list searches", "err", err)
+		return SearchView{}, errStorage
+	}
+	for _, s := range list {
 		if s.ID == id {
 			rides, ferr := w.fetchRides(s.FromCode, s.ToCode, s.Date)
-			w.evaluate(s, rides, ferr)
-			for _, cur := range w.store.ForChat(chatID) {
-				if cur.ID == id {
-					return w.searchView(&cur), nil
-				}
-			}
+			res := w.evaluate(s, rides, ferr)
+			return w.searchView(&res.search), nil
 		}
 	}
-	return SearchView{}, fmt.Errorf("search #%d not found", id)
+	return SearchView{}, fmt.Errorf("search #%d: %w", id, ErrSearchNotFound)
 }
 
 // MinDate/MaxDate bound the Mini App date picker: today .. today+40d (GR opens

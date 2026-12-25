@@ -70,31 +70,35 @@ type Session struct {
 }
 
 type User struct {
-	ID           int64      `json:"id"`
-	TelegramID   int64      `json:"telegram_id"`
-	Username     *string    `json:"username"`
-	FirstName    *string    `json:"first_name"`
-	Lang         string     `json:"lang"`
-	Role         string     `json:"role"`
-	Plan         string     `json:"plan"`
-	BannedAt     *time.Time `json:"banned_at"`
-	BlockedBotAt *time.Time `json:"blocked_bot_at"`
-	CreatedAt    time.Time  `json:"created_at"`
-	LastSeenAt   *time.Time `json:"last_seen_at"`
+	ID             int64      `json:"id"`
+	TelegramID     int64      `json:"telegram_id"`
+	Username       *string    `json:"username"`
+	FirstName      *string    `json:"first_name"`
+	Lang           string     `json:"lang"`
+	Role           string     `json:"role"`
+	Plan           string     `json:"plan"`
+	BannedAt       *time.Time `json:"banned_at"`
+	BlockedBotAt   *time.Time `json:"blocked_bot_at"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastSeenAt     *time.Time `json:"last_seen_at"`
+	GrSubscribed   bool       `json:"gr_subscribed"`
+	GrMuted        bool       `json:"gr_muted"`
+	GrHeartbeatOff bool       `json:"gr_heartbeat_off"`
 }
 
 type Watch struct {
-	ID           int64           `json:"id"`
-	UserID       int64           `json:"user_id"`
-	Provider     string          `json:"provider"`
-	Params       json.RawMessage `json:"params"`
-	TargetKey    string          `json:"target_key"`
-	Status       string          `json:"status"`
-	Muted        bool            `json:"muted"`
-	HeartbeatOff bool            `json:"heartbeat_off"`
-	LastAlertAt  *time.Time      `json:"last_alert_at"`
-	LastResult   *string         `json:"last_result"`
-	Available    bool            `json:"available"`
-	ExpiresOn    pgtype.Date     `json:"expires_on"`
-	CreatedAt    time.Time       `json:"created_at"`
+	ID             int64           `json:"id"`
+	UserID         int64           `json:"user_id"`
+	Provider       string          `json:"provider"`
+	Params         json.RawMessage `json:"params"`
+	TargetKey      string          `json:"target_key"`
+	Status         string          `json:"status"`
+	Muted          bool            `json:"muted"`
+	HeartbeatOff   bool            `json:"heartbeat_off"`
+	LastAlertAt    *time.Time      `json:"last_alert_at"`
+	LastResult     *string         `json:"last_result"`
+	Available      bool            `json:"available"`
+	ExpiresOn      *time.Time      `json:"expires_on"`
+	CreatedAt      time.Time       `json:"created_at"`
+	WarnedNotFound bool            `json:"warned_not_found"`
 }

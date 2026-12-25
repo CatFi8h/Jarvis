@@ -9,8 +9,39 @@ import (
 	"context"
 )
 
+const ensureUser = `-- name: EnsureUser :one
+INSERT INTO users (telegram_id)
+VALUES ($1)
+ON CONFLICT (telegram_id) DO UPDATE SET telegram_id = EXCLUDED.telegram_id
+RETURNING id, telegram_id, username, first_name, lang, role, plan, banned_at, blocked_bot_at, created_at, last_seen_at, gr_subscribed, gr_muted, gr_heartbeat_off
+`
+
+// Returns the user for a Telegram id, creating a bare row if it's new (e.g. a
+// Mini App user who never sent a command). Never overwrites profile fields.
+func (q *Queries) EnsureUser(ctx context.Context, telegramID int64) (User, error) {
+	row := q.db.QueryRow(ctx, ensureUser, telegramID)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.TelegramID,
+		&i.Username,
+		&i.FirstName,
+		&i.Lang,
+		&i.Role,
+		&i.Plan,
+		&i.BannedAt,
+		&i.BlockedBotAt,
+		&i.CreatedAt,
+		&i.LastSeenAt,
+		&i.GrSubscribed,
+		&i.GrMuted,
+		&i.GrHeartbeatOff,
+	)
+	return i, err
+}
+
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, telegram_id, username, first_name, lang, role, plan, banned_at, blocked_bot_at, created_at, last_seen_at FROM users WHERE id = $1
+SELECT id, telegram_id, username, first_name, lang, role, plan, banned_at, blocked_bot_at, created_at, last_seen_at, gr_subscribed, gr_muted, gr_heartbeat_off FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id int64) (User, error) {
@@ -28,12 +59,15 @@ func (q *Queries) GetUserByID(ctx context.Context, id int64) (User, error) {
 		&i.BlockedBotAt,
 		&i.CreatedAt,
 		&i.LastSeenAt,
+		&i.GrSubscribed,
+		&i.GrMuted,
+		&i.GrHeartbeatOff,
 	)
 	return i, err
 }
 
 const getUserByTelegramID = `-- name: GetUserByTelegramID :one
-SELECT id, telegram_id, username, first_name, lang, role, plan, banned_at, blocked_bot_at, created_at, last_seen_at FROM users WHERE telegram_id = $1
+SELECT id, telegram_id, username, first_name, lang, role, plan, banned_at, blocked_bot_at, created_at, last_seen_at, gr_subscribed, gr_muted, gr_heartbeat_off FROM users WHERE telegram_id = $1
 `
 
 func (q *Queries) GetUserByTelegramID(ctx context.Context, telegramID int64) (User, error) {
@@ -51,8 +85,129 @@ func (q *Queries) GetUserByTelegramID(ctx context.Context, telegramID int64) (Us
 		&i.BlockedBotAt,
 		&i.CreatedAt,
 		&i.LastSeenAt,
+		&i.GrSubscribed,
+		&i.GrMuted,
+		&i.GrHeartbeatOff,
 	)
 	return i, err
+}
+
+const importUser = `-- name: ImportUser :one
+INSERT INTO users (telegram_id, gr_subscribed, gr_muted, gr_heartbeat_off)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (telegram_id) DO NOTHING
+RETURNING id, telegram_id, username, first_name, lang, role, plan, banned_at, blocked_bot_at, created_at, last_seen_at, gr_subscribed, gr_muted, gr_heartbeat_off
+`
+
+type ImportUserParams struct {
+	TelegramID     int64 `json:"telegram_id"`
+	GrSubscribed   bool  `json:"gr_subscribed"`
+	GrMuted        bool  `json:"gr_muted"`
+	GrHeartbeatOff bool  `json:"gr_heartbeat_off"`
+}
+
+// Legacy JSON import: insert only if the Telegram id is new (no row = skipped).
+func (q *Queries) ImportUser(ctx context.Context, arg ImportUserParams) (User, error) {
+	row := q.db.QueryRow(ctx, importUser,
+		arg.TelegramID,
+		arg.GrSubscribed,
+		arg.GrMuted,
+		arg.GrHeartbeatOff,
+	)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.TelegramID,
+		&i.Username,
+		&i.FirstName,
+		&i.Lang,
+		&i.Role,
+		&i.Plan,
+		&i.BannedAt,
+		&i.BlockedBotAt,
+		&i.CreatedAt,
+		&i.LastSeenAt,
+		&i.GrSubscribed,
+		&i.GrMuted,
+		&i.GrHeartbeatOff,
+	)
+	return i, err
+}
+
+const listGRTargets = `-- name: ListGRTargets :many
+SELECT telegram_id FROM users
+WHERE gr_subscribed
+  AND CASE WHEN $1::boolean THEN NOT gr_muted ELSE NOT gr_heartbeat_off END
+ORDER BY telegram_id
+`
+
+// Telegram ids that should receive a GR broadcast: subscribed and, for alerts,
+// not muted; for heartbeats, not silenced.
+func (q *Queries) ListGRTargets(ctx context.Context, wantAlert bool) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listGRTargets, wantAlert)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var telegram_id int64
+		if err := rows.Scan(&telegram_id); err != nil {
+			return nil, err
+		}
+		items = append(items, telegram_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markBlockedBot = `-- name: MarkBlockedBot :exec
+UPDATE users SET blocked_bot_at = now() WHERE id = $1
+`
+
+func (q *Queries) MarkBlockedBot(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, markBlockedBot, id)
+	return err
+}
+
+const setGRHeartbeatOff = `-- name: SetGRHeartbeatOff :exec
+UPDATE users SET gr_heartbeat_off = $1 WHERE id = $2
+`
+
+type SetGRHeartbeatOffParams struct {
+	HeartbeatOff bool  `json:"heartbeat_off"`
+	ID           int64 `json:"id"`
+}
+
+func (q *Queries) SetGRHeartbeatOff(ctx context.Context, arg SetGRHeartbeatOffParams) error {
+	_, err := q.db.Exec(ctx, setGRHeartbeatOff, arg.HeartbeatOff, arg.ID)
+	return err
+}
+
+const setGRMuted = `-- name: SetGRMuted :exec
+UPDATE users SET gr_muted = $1 WHERE id = $2
+`
+
+type SetGRMutedParams struct {
+	Muted bool  `json:"muted"`
+	ID    int64 `json:"id"`
+}
+
+func (q *Queries) SetGRMuted(ctx context.Context, arg SetGRMutedParams) error {
+	_, err := q.db.Exec(ctx, setGRMuted, arg.Muted, arg.ID)
+	return err
+}
+
+const setGRSubscribed = `-- name: SetGRSubscribed :exec
+UPDATE users SET gr_subscribed = true, gr_muted = false WHERE id = $1
+`
+
+// Opt in to GR and unmute (what /gr_start and creating a search did).
+func (q *Queries) SetGRSubscribed(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, setGRSubscribed, id)
+	return err
 }
 
 const setUserLang = `-- name: SetUserLang :exec
@@ -69,6 +224,15 @@ func (q *Queries) SetUserLang(ctx context.Context, arg SetUserLangParams) error 
 	return err
 }
 
+const touchLastSeen = `-- name: TouchLastSeen :exec
+UPDATE users SET last_seen_at = now() WHERE id = $1
+`
+
+func (q *Queries) TouchLastSeen(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, touchLastSeen, id)
+	return err
+}
+
 const upsertUser = `-- name: UpsertUser :one
 INSERT INTO users (telegram_id, username, first_name, lang)
 VALUES ($1, $2, $3, $4)
@@ -76,7 +240,7 @@ ON CONFLICT (telegram_id) DO UPDATE
 SET username     = EXCLUDED.username,
     first_name   = EXCLUDED.first_name,
     last_seen_at = now()
-RETURNING id, telegram_id, username, first_name, lang, role, plan, banned_at, blocked_bot_at, created_at, last_seen_at
+RETURNING id, telegram_id, username, first_name, lang, role, plan, banned_at, blocked_bot_at, created_at, last_seen_at, gr_subscribed, gr_muted, gr_heartbeat_off
 `
 
 type UpsertUserParams struct {
@@ -108,6 +272,9 @@ func (q *Queries) UpsertUser(ctx context.Context, arg UpsertUserParams) (User, e
 		&i.BlockedBotAt,
 		&i.CreatedAt,
 		&i.LastSeenAt,
+		&i.GrSubscribed,
+		&i.GrMuted,
+		&i.GrHeartbeatOff,
 	)
 	return i, err
 }

@@ -93,12 +93,29 @@ type tgUpdate struct {
 		Chat struct {
 			ID int64 `json:"id"`
 		} `json:"chat"`
+		From User `json:"from"`
 	} `json:"message"`
+}
+
+// User is the Telegram account that sent a message (message.from).
+type User struct {
+	ID           int64  `json:"id"`
+	Username     string `json:"username"`
+	FirstName    string `json:"first_name"`
+	LanguageCode string `json:"language_code"` // IETF tag from the client, e.g. "ru" or "pt-br"
+}
+
+// Message is one incoming command.
+type Message struct {
+	ChatID string // where to reply; == From.ID in private chats
+	From   User
+	Cmd    string // lowercased, without @BotName, e.g. "/gr_list"
+	Args   string
 }
 
 // Listen long-polls for messages from ANY chat, splitting each into a lowercased
 // command and its argument string, and dispatches via onCommand until ctx ends.
-func (t *Telegram) Listen(ctx context.Context, onCommand func(chatID, cmd, args string)) {
+func (t *Telegram) Listen(ctx context.Context, onCommand func(Message)) {
 	var offset int64
 	client := &http.Client{Timeout: 40 * time.Second}
 	for {
@@ -139,7 +156,7 @@ func (t *Telegram) Listen(ctx context.Context, onCommand func(chatID, cmd, args 
 			if i := strings.IndexByte(cmd, '@'); i > 0 { // strip /cmd@BotName
 				cmd = cmd[:i]
 			}
-			onCommand(chatID, cmd, strings.TrimSpace(args))
+			onCommand(Message{ChatID: chatID, From: up.Message.From, Cmd: cmd, Args: strings.TrimSpace(args)})
 		}
 	}
 }
