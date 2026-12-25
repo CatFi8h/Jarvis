@@ -21,9 +21,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // Default endpoints of the GR provider.
@@ -32,18 +32,28 @@ const (
 	DefaultGRScheduleEndpoint = "https://gr.com.ge/api/schedules/core"
 )
 
-// minGRInterval is the floor for CHECK_INTERVAL — be polite to the site.
-const minGRInterval = time.Minute
+// obsoleteVars moved to app_settings (T04); still setting them is reported so
+// a stale .env doesn't silently do nothing.
+var obsoleteVars = map[string]string{
+	"CHECK_INTERVAL":  "gr.check_interval",
+	"ALERT_REPEAT":    "alert_repeat",
+	"HEARTBEAT_EVERY": "heartbeat_every",
+	"POLL_INTERVAL":   "nike.check_interval",
+	"NOTIFY_ON_START": "",
+}
 
 // Config is the whole process configuration.
 type Config struct {
-	Telegram Telegram
-	Parsers  Parsers
-	WebApp   WebApp
-	GR       GR
-	Nike     Nike
-	Log      Log
-	DB       DB
+	Telegram  Telegram
+	Providers Providers
+	WebApp    WebApp
+	GR        GR
+	Nike      Nike
+	Log       Log
+	DB        DB
+
+	// Ignored lists env vars that are set but no longer used (logged at startup).
+	Ignored []string
 }
 
 // Telegram holds the shared bot settings.
@@ -52,9 +62,9 @@ type Telegram struct {
 	BootstrapChatID string // TELEGRAM_CHAT_ID, optional legacy subscriber
 }
 
-// Parsers controls which parsers run.
-type Parsers struct {
-	Disabled map[string]bool // DISABLED_PARSERS, lowercased names
+// Providers controls which watch providers (and their commands) run.
+type Providers struct {
+	Disabled map[string]bool // DISABLED_PROVIDERS (or legacy DISABLED_PARSERS), lowercased names
 }
 
 // WebApp configures the Telegram Mini App server.
@@ -69,10 +79,6 @@ type GR struct {
 	Passengers string
 	Child      string
 	Disabled   string
-
-	Interval      time.Duration
-	AlertRepeat   time.Duration
-	HeartbeatEver time.Duration
 
 	APIEndpoint      string
 	ScheduleEndpoint string
@@ -95,8 +101,6 @@ type Nike struct {
 	TargetSizes    map[string]bool // nil means all sizes ("*")
 	Marketplace    string
 	Language       string
-	Interval       time.Duration
-	NotifyOnStart  bool
 }
 
 // DB configures the Postgres connection.
@@ -144,12 +148,23 @@ func Load(lookup LookupFunc) (*Config, error) {
 		l.fail("TELEGRAM_BOT_TOKEN is required")
 	}
 
-	c.Parsers.Disabled = map[string]bool{}
-	for _, n := range strings.Split(l.str("DISABLED_PARSERS", ""), ",") {
+	c.Providers.Disabled = map[string]bool{}
+	disabled := l.str("DISABLED_PROVIDERS", l.str("DISABLED_PARSERS", ""))
+	for _, n := range strings.Split(disabled, ",") {
 		if n = strings.ToLower(strings.TrimSpace(n)); n != "" {
-			c.Parsers.Disabled[n] = true
+			c.Providers.Disabled[n] = true
 		}
 	}
+	for k, setting := range obsoleteVars {
+		if _, set := l.lookup(k); set {
+			msg := k + " is no longer read"
+			if setting != "" {
+				msg += "; the value now lives in app_settings key " + setting
+			}
+			c.Ignored = append(c.Ignored, msg)
+		}
+	}
+	sort.Strings(c.Ignored)
 
 	c.WebApp = WebApp{
 		URL:           l.str("WEBAPP_URL", ""),
@@ -163,8 +178,8 @@ func Load(lookup LookupFunc) (*Config, error) {
 	// A disabled parser's section is still filled in, but its values are not
 	// validated: garbage in an env var for a parser that is off must not stop
 	// the process.
-	c.GR = l.grSection(!c.Parsers.Disabled["gr"])
-	c.Nike = l.nikeSection(!c.Parsers.Disabled["nike"])
+	c.GR = l.grSection(!c.Providers.Disabled["gr"])
+	c.Nike = l.nikeSection(!c.Providers.Disabled["nike"])
 
 	if err := l.err(); err != nil {
 		return nil, err
@@ -220,17 +235,11 @@ func (l *loader) grSection(validate bool) GR {
 		APIBody:          v.strSet("API_BODY", ""),
 		APIHeaders:       map[string]string{},
 		RouteType:        v.integer("ROUTE_TYPE", 0),
-		Interval:         v.dur("CHECK_INTERVAL", 5*time.Minute),
-		AlertRepeat:      v.dur("ALERT_REPEAT", 30*time.Minute),
-		HeartbeatEver:    v.dur("HEARTBEAT_EVERY", 0), // 0 = off
 	}
 	if h := v.strSet("API_HEADERS_JSON", ""); h != "" {
 		if err := json.Unmarshal([]byte(h), &g.APIHeaders); err != nil {
 			v.fail(fmt.Sprintf("API_HEADERS_JSON: invalid JSON object: %v", err))
 		}
-	}
-	if g.Interval < minGRInterval {
-		g.Interval = minGRInterval
 	}
 	return g
 }
@@ -243,8 +252,6 @@ func (l *loader) nikeSection(validate bool) Nike {
 		TargetSizesRaw: v.str("TARGET_SIZES", ""),
 		Marketplace:    v.str("MARKETPLACE", "US"),
 		Language:       v.str("LANGUAGE", "en"),
-		NotifyOnStart:  v.str("NOTIFY_ON_START", "true") == "true",
-		Interval:       v.dur("POLL_INTERVAL", 10*time.Minute),
 	}
 	if n.TargetSizesRaw != "" && n.TargetSizesRaw != "*" {
 		n.TargetSizes = map[string]bool{}
@@ -295,22 +302,6 @@ func (l *loader) strSet(key, def string) string {
 	if v, ok := l.lookup(key); ok {
 		return v
 	}
-	return def
-}
-
-// dur parses a Go duration ("90s", "5m") or a bare integer meaning minutes.
-func (l *loader) dur(key string, def time.Duration) time.Duration {
-	v := strings.TrimSpace(l.str(key, ""))
-	if v == "" {
-		return def
-	}
-	if d, err := time.ParseDuration(v); err == nil {
-		return d
-	}
-	if n, err := strconv.Atoi(v); err == nil {
-		return time.Duration(n) * time.Minute
-	}
-	l.fail(fmt.Sprintf("%s: invalid duration %q (want e.g. 5m, 90s, or minutes as a number)", key, v))
 	return def
 }
 

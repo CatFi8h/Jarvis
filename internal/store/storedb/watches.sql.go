@@ -179,6 +179,46 @@ func (q *Queries) FindActiveWatchByParams(ctx context.Context, arg FindActiveWat
 	return i, err
 }
 
+const getSchedulableWatch = `-- name: GetSchedulableWatch :one
+SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, u.telegram_id,
+       (w.muted OR (w.provider = 'gr' AND (u.gr_muted OR NOT u.gr_subscribed)))::boolean AS effective_muted,
+       (w.heartbeat_off OR (w.provider = 'gr' AND (u.gr_heartbeat_off OR NOT u.gr_subscribed)))::boolean AS effective_heartbeat_off
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE w.id = $1
+`
+
+type GetSchedulableWatchRow struct {
+	Watch                 Watch `json:"watch"`
+	TelegramID            int64 `json:"telegram_id"`
+	EffectiveMuted        bool  `json:"effective_muted"`
+	EffectiveHeartbeatOff bool  `json:"effective_heartbeat_off"`
+}
+
+func (q *Queries) GetSchedulableWatch(ctx context.Context, id int64) (GetSchedulableWatchRow, error) {
+	row := q.db.QueryRow(ctx, getSchedulableWatch, id)
+	var i GetSchedulableWatchRow
+	err := row.Scan(
+		&i.Watch.ID,
+		&i.Watch.UserID,
+		&i.Watch.Provider,
+		&i.Watch.Params,
+		&i.Watch.TargetKey,
+		&i.Watch.Status,
+		&i.Watch.Muted,
+		&i.Watch.HeartbeatOff,
+		&i.Watch.LastAlertAt,
+		&i.Watch.LastResult,
+		&i.Watch.Available,
+		&i.Watch.ExpiresOn,
+		&i.Watch.CreatedAt,
+		&i.Watch.WarnedNotFound,
+		&i.TelegramID,
+		&i.EffectiveMuted,
+		&i.EffectiveHeartbeatOff,
+	)
+	return i, err
+}
+
 const getWatch = `-- name: GetWatch :one
 SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, u.telegram_id
 FROM watches w JOIN users u ON u.id = w.user_id
@@ -360,6 +400,63 @@ func (q *Queries) ListActiveWatchesByUser(ctx context.Context, arg ListActiveWat
 			&i.Watch.CreatedAt,
 			&i.Watch.WarnedNotFound,
 			&i.TelegramID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSchedulableWatches = `-- name: ListSchedulableWatches :many
+SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, u.telegram_id,
+       (w.muted OR (w.provider = 'gr' AND (u.gr_muted OR NOT u.gr_subscribed)))::boolean AS effective_muted,
+       (w.heartbeat_off OR (w.provider = 'gr' AND (u.gr_heartbeat_off OR NOT u.gr_subscribed)))::boolean AS effective_heartbeat_off
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE w.status = 'active'
+ORDER BY w.id
+`
+
+type ListSchedulableWatchesRow struct {
+	Watch                 Watch `json:"watch"`
+	TelegramID            int64 `json:"telegram_id"`
+	EffectiveMuted        bool  `json:"effective_muted"`
+	EffectiveHeartbeatOff bool  `json:"effective_heartbeat_off"`
+}
+
+// Active watches for the scheduler, with effective mute/heartbeat flags: the
+// watch's own flags, plus for gr the owner's chat-level prefs (users.gr_*; an
+// unsubscribed chat gets nothing).
+func (q *Queries) ListSchedulableWatches(ctx context.Context) ([]ListSchedulableWatchesRow, error) {
+	rows, err := q.db.Query(ctx, listSchedulableWatches)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSchedulableWatchesRow{}
+	for rows.Next() {
+		var i ListSchedulableWatchesRow
+		if err := rows.Scan(
+			&i.Watch.ID,
+			&i.Watch.UserID,
+			&i.Watch.Provider,
+			&i.Watch.Params,
+			&i.Watch.TargetKey,
+			&i.Watch.Status,
+			&i.Watch.Muted,
+			&i.Watch.HeartbeatOff,
+			&i.Watch.LastAlertAt,
+			&i.Watch.LastResult,
+			&i.Watch.Available,
+			&i.Watch.ExpiresOn,
+			&i.Watch.CreatedAt,
+			&i.Watch.WarnedNotFound,
+			&i.TelegramID,
+			&i.EffectiveMuted,
+			&i.EffectiveHeartbeatOff,
 		); err != nil {
 			return nil, err
 		}

@@ -67,6 +67,8 @@ func TestMigrateUserSettingsDown(t *testing.T) {
 		"retention.poll_runs_days":      `30`,
 		"retention.seat_snapshots_days": `180`,
 		"retention.notifications_days":  `90`,
+		"nike.check_interval":           `"10m"`, // 0003
+		"nike.max_rps":                  `0.2`,
 	}
 	list, err := q.ListSettings(ctx)
 	if err != nil {

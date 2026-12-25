@@ -79,3 +79,21 @@ UPDATE watches SET muted = @muted WHERE user_id = @user_id AND id = @id;
 
 -- name: SetWatchHeartbeatOff :execrows
 UPDATE watches SET heartbeat_off = @heartbeat_off WHERE user_id = @user_id AND id = @id;
+
+-- name: ListSchedulableWatches :many
+-- Active watches for the scheduler, with effective mute/heartbeat flags: the
+-- watch's own flags, plus for gr the owner's chat-level prefs (users.gr_*; an
+-- unsubscribed chat gets nothing).
+SELECT sqlc.embed(w), u.telegram_id,
+       (w.muted OR (w.provider = 'gr' AND (u.gr_muted OR NOT u.gr_subscribed)))::boolean AS effective_muted,
+       (w.heartbeat_off OR (w.provider = 'gr' AND (u.gr_heartbeat_off OR NOT u.gr_subscribed)))::boolean AS effective_heartbeat_off
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE w.status = 'active'
+ORDER BY w.id;
+
+-- name: GetSchedulableWatch :one
+SELECT sqlc.embed(w), u.telegram_id,
+       (w.muted OR (w.provider = 'gr' AND (u.gr_muted OR NOT u.gr_subscribed)))::boolean AS effective_muted,
+       (w.heartbeat_off OR (w.provider = 'gr' AND (u.gr_heartbeat_off OR NOT u.gr_subscribed)))::boolean AS effective_heartbeat_off
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE w.id = @id;

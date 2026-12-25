@@ -188,3 +188,34 @@ func (r *Watches) SetHeartbeatOff(ctx context.Context, userID, id int64, off boo
 	n, err := r.q.SetWatchHeartbeatOff(ctx, storedb.SetWatchHeartbeatOffParams{UserID: userID, ID: id, HeartbeatOff: off})
 	return n > 0, err
 }
+
+// SchedulableWatch is an active watch with effective notification flags (the
+// watch's own plus the owner's provider-level preferences).
+type SchedulableWatch struct {
+	Watch
+	EffectiveMuted        bool
+	EffectiveHeartbeatOff bool
+}
+
+// ListSchedulable returns every active watch for the scheduler.
+func (r *Watches) ListSchedulable(ctx context.Context) ([]SchedulableWatch, error) {
+	rows, err := r.q.ListSchedulableWatches(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list schedulable: %w", err)
+	}
+	out := make([]SchedulableWatch, 0, len(rows))
+	for _, x := range rows {
+		out = append(out, SchedulableWatch{Watch{x.Watch, x.TelegramID}, x.EffectiveMuted, x.EffectiveHeartbeatOff})
+	}
+	return out, nil
+}
+
+// GetSchedulable returns one watch by id (any owner — internal use only, never
+// with an id from a request without checking ownership first).
+func (r *Watches) GetSchedulable(ctx context.Context, id int64) (SchedulableWatch, error) {
+	x, err := r.q.GetSchedulableWatch(ctx, id)
+	if err != nil {
+		return SchedulableWatch{}, notFound(err)
+	}
+	return SchedulableWatch{Watch{x.Watch, x.TelegramID}, x.EffectiveMuted, x.EffectiveHeartbeatOff}, nil
+}

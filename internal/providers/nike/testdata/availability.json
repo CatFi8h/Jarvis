@@ -1,0 +1,6 @@
+{"groupKey":"GbnAW5Hb","sizes":[
+ {"label":"9.5","localizedLabel":"M 9.5 / W 11","productCode":"IF2857-600","merchSkuId":"a","availability":{"isAvailable":false,"ship":"OOS"}},
+ {"label":"10","localizedLabel":"M 10 / W 11.5","productCode":"IF2857-600","merchSkuId":"b","availability":{"isAvailable":true,"ship":"LOW"}},
+ {"label":"10.5","localizedLabel":"M 10.5 / W 12","productCode":"IF2857-600","merchSkuId":"c","availability":{"isAvailable":false,"ship":"OOS"}},
+ {"label":"10","localizedLabel":"M 10 / W 11.5","productCode":"IF2857-001","merchSkuId":"d","availability":{"isAvailable":true,"ship":"HIGH"}}
+]}

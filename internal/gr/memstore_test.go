@@ -59,22 +59,6 @@ func (m *memStore) CancelAllSearches(_ context.Context, chatID string) (int, err
 	return n, nil
 }
 
-func (m *memStore) ExpireBefore(_ context.Context, date string) ([]Search, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var exp []Search
-	kept := m.list[:0]
-	for _, s := range m.list {
-		if s.Date < date {
-			exp = append(exp, *s)
-			continue
-		}
-		kept = append(kept, s)
-	}
-	m.list = kept
-	return exp, nil
-}
-
 func (m *memStore) filter(keep func(*Search) bool) []Search {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -88,37 +72,8 @@ func (m *memStore) filter(keep func(*Search) bool) []Search {
 	return out
 }
 
-func (m *memStore) ActiveSearches(context.Context) ([]Search, error) {
-	return m.filter(func(*Search) bool { return true }), nil
-}
-
 func (m *memStore) ChatSearches(_ context.Context, chatID string) ([]Search, error) {
 	return m.filter(func(s *Search) bool { return s.ChatID == chatID }), nil
-}
-
-func (m *memStore) update(id int64, fn func(*Search)) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, s := range m.list {
-		if s.ID == id {
-			fn(s)
-		}
-	}
-}
-
-func (m *memStore) SetResult(_ context.Context, id int64, last string, avail bool) error {
-	m.update(id, func(s *Search) { s.LastResult, s.Available = last, avail })
-	return nil
-}
-
-func (m *memStore) SetLastAlert(_ context.Context, id int64, at time.Time) error {
-	m.update(id, func(s *Search) { s.LastAlert = at })
-	return nil
-}
-
-func (m *memStore) SetWarned(_ context.Context, id int64, w bool) error {
-	m.update(id, func(s *Search) { s.Warned = w })
-	return nil
 }
 
 func (m *memStore) pref(chatID string) *Prefs {
@@ -156,17 +111,4 @@ func (m *memStore) SetHeartbeatOff(_ context.Context, chatID string, off bool) e
 	defer m.mu.Unlock()
 	m.pref(chatID).HeartbeatOff = off
 	return nil
-}
-
-func (m *memStore) Targets(_ context.Context, wantAlert bool) ([]string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var out []string
-	for id, p := range m.prefs {
-		if p.Subscribed && ((wantAlert && !p.Muted) || (!wantAlert && !p.HeartbeatOff)) {
-			out = append(out, id)
-		}
-	}
-	sort.Strings(out)
-	return out, nil
 }

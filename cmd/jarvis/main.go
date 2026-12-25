@@ -76,6 +76,9 @@ func serve() error {
 		return err // logging isn't configured yet (LOG_* may be what's broken)
 	}
 	log := platformlog.Setup(cfg.Log).With("component", "jarvis")
+	for _, msg := range cfg.Ignored {
+		log.Warn("ignored env var: " + msg)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

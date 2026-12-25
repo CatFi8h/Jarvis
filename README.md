@@ -1,21 +1,23 @@
 # jarvis-bot
 
-One Telegram bot, several independent parsers. Each parser runs its own poll
-loop and its own set of chat commands; every chat opts in to whichever parsers
-it wants and receives only that parser's messages. All state (chats, searches,
-settings) lives in Postgres.
+One Telegram bot, several watch providers. One scheduler polls every watched
+target (a route+date, a product) once per interval no matter how many people
+watch it, stays polite to the upstream site (rate limit, jitter, backoff,
+circuit breaker), records every poll and seat change, and queues alerts for the
+owners. Each provider has its own chat commands. All state (chats, watches,
+polls, settings) lives in Postgres.
 
-## Parsers
+## Providers
 
-- **nike** — polls Nike's availability API for a product group and alerts when a
-  target size restocks.
-- **gr** — polls gr.com.ge for free seats on Tbilisi↔Batumi trains. Each chat
+- **nike** — Nike's availability API for a product group; alerts when a target
+  size restocks. Off by default.
+- **gr** — gr.com.ge free seats on Tbilisi↔Batumi trains. Each chat
   creates its own searches from Telegram (direction + date + departure time
   and/or train number) and can run several at once; searches survive restarts.
 
 ## Telegram Mini App
 
-The GR parser has a button-driven Mini App (no typing): pick a direction → pick
+GR has a button-driven Mini App (no typing): pick a direction → pick
 a date → tap a train from the live list to start watching it. Active watches are
 managed in the same app (check now / stop / book link); seat alerts still arrive
 as chat messages from the watcher loop.
@@ -49,19 +51,22 @@ internal/
   platform/log/        # log/slog setup (LOG_FORMAT, LOG_LEVEL)
   platform/db/         # Postgres pool (pgx), ping-with-retry on start
   store/               # goose migrations (embedded), sqlc queries + generated code, test helper
-  bot/                 # parser wiring, command dispatch, tunnel URL discovery
+  bot/                 # wiring (providers, scheduler, sender, commands), dispatch, tunnel URL discovery
+  watch/               # Provider interface + scheduler (dedup, rate limit, breaker, snapshots, alerts)
+  providers/gr/        # gr.com.ge provider (requests, parsing, matching, train lists)
+  providers/nike/      # Nike provider
+  notify/              # sends queued notifications (temporary direct sender)
   tg/                  # Telegram Bot API client (send + long-poll + web_app buttons)
   importjson/          # one-time import of the old subscribers.json / gr_searches.json
-  parser/              # Parser interface (Name/Run/Handle/StatusLine)
-  nike/                # Nike parser
-  gr/                  # GR ticket parser (+ api.go: structured API for the Mini App)
+  nike/                # /nike_* commands
+  gr/                  # /gr_* commands (+ api.go: structured API for the Mini App)
   webapp/              # Mini App: static frontend (embedded) + JSON API + initData auth
 ```
 
 ## Run
 
 First time: `cp .env.example .env` and fill in `TELEGRAM_BOT_TOKEN`,
-`POSTGRES_PASSWORD` and `DATABASE_URL` (same password), plus each parser's
+`POSTGRES_PASSWORD` and `DATABASE_URL` (same password), plus each provider's
 config. State lives in Postgres, which is migrated on start
 (`MIGRATE_ON_START=true`).
 
@@ -147,21 +152,34 @@ Postgres data lives in the `jarvis_pgdata` Docker volume (`docker compose down -
 Only one copy of the bot may run per token (Telegram allows a single
 `getUpdates` listener) — stop the local one before starting it elsewhere.
 
-### Turning parsers off
+### Turning providers off
 
-A parser whose config is missing is skipped with a warning. To switch one off
-even though it's configured, list it in `DISABLED_PARSERS` (e.g.
-`DISABLED_PARSERS=nike`). The bot needs at least one parser running.
+List them in `DISABLED_PROVIDERS` (e.g. `DISABLED_PROVIDERS=nike`; the old
+`DISABLED_PARSERS` still works). Nike's commands are also skipped when its
+product env vars are missing. The bot needs at least one provider running.
+
+### Intervals, rate limits, heartbeat
+
+These live in the `app_settings` table (changes apply within 30 s, no restart):
+`gr.check_interval` (60s), `gr.max_rps` (0.5), `nike.check_interval` (10m),
+`nike.max_rps` (0.2), `alert_repeat` (10m), `heartbeat_every` (6h; `"0s"` = off).
+The old env vars `CHECK_INTERVAL`, `ALERT_REPEAT`, `HEARTBEAT_EVERY`,
+`POLL_INTERVAL`, `NOTIFY_ON_START` are ignored (a warning is logged if set).
+
+```sh
+docker compose exec postgres psql -U jarvis -c "SELECT key, value FROM app_settings ORDER BY key"
+docker compose exec postgres psql -U jarvis -c "UPDATE app_settings SET value='\"0s\"' WHERE key='heartbeat_every'"
+```
 
 ## Telegram commands
 
-- `/start`, `/help` — list parsers and their commands
-- `/status` — state of all parsers
-- Per parser (`nike`, `gr`):
-  - `/<parser>_start` — subscribe and show current state
-  - `/<parser>_stop` / `/<parser>_continue` — pause / resume alerts
-  - `/<parser>_status` — current state
-  - `/<parser>_check` — check right now
+- `/start`, `/help` — list providers and their commands
+- `/status` — state of everything you watch
+- Per provider (`nike`, `gr`):
+  - `/<provider>_start` — subscribe and show current state
+  - `/<provider>_stop` / `/<provider>_continue` — pause / resume alerts
+  - `/<provider>_status` — current state
+  - `/<provider>_check` — check right now
 - GR only:
   - `/gr_trains tb|bt <date>` — list trains, times and seats
     (`tb` = Tbilisi→Batumi, `bt` = Batumi→Tbilisi; date = `YYYY-MM-DD`,

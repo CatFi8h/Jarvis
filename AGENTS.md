@@ -5,19 +5,26 @@ Guidance for AI coding agents working on this repo. Human-facing docs live in
 
 ## What this is
 
-`jarvis-bot` — one Go process, one Telegram bot token, several independent
-**parsers** (pollers). Each parser runs its own poll loop and owns namespaced
-chat commands (`/<parser>_<action>`). All state is in Postgres: a chat is a
-`users` row (users.telegram_id = chat id), a GR search or Nike subscription is a
-`watches` row. The GR parser also has a Telegram **Mini App** (button UI) served
-by an embedded HTTP server.
+`jarvis-bot` — one Go process, one Telegram bot token. A generic **watch
+framework** (`internal/watch`) runs one scheduler over several **providers**
+(`internal/providers/<name>`); each provider also has a command package
+(`internal/<name>`) with namespaced chat commands (`/<provider>_<action>`). All
+state is in Postgres: a chat is a `users` row (users.telegram_id = chat id), a
+GR search or Nike subscription is a `watches` row, every poll is a `poll_runs`
+row, seat changes go to `seat_snapshots`, and alerts are `notifications` rows
+sent by a (temporary, until T05) direct sender. GR also has a Telegram **Mini
+App** (button UI) served by an embedded HTTP server.
 
-Parsers today:
+Providers today:
 
-| Parser | Package | Watches | Config source |
+| Provider | Provider pkg / commands pkg | Watches | Config |
 |---|---|---|---|
-| `nike` | `internal/nike` | Nike availability API, one product group, alerts on size restock | process-wide env vars (`GROUP_KEY`, `STYLE_COLOR`, `TARGET_SIZES`, …); per-chat subscription = a `watches` row (provider `nike`). **Currently off** via `DISABLED_PARSERS=nike` |
-| `gr` | `internal/gr` | gr.com.ge free seats, Tbilisi↔Batumi trains | per-chat searches created from Telegram / Mini App = `watches` rows (provider `gr`); chat prefs on `users.gr_*`; env supplies defaults only |
+| `nike` | `internal/providers/nike` / `internal/nike` | Nike availability API; params `{group_key, style_color, sizes[], marketplace, language}` | product for `/nike_start` from env (`GROUP_KEY`, `STYLE_COLOR`, `TARGET_SIZES`, `MARKETPLACE`, `LANGUAGE`). **Off by default** (`DISABLED_PROVIDERS=nike`) |
+| `gr` | `internal/providers/gr` / `internal/gr` | gr.com.ge free seats, Tbilisi↔Batumi; params `{from,to,date,dep_time,train_no}`, target `from-to-date` | request/passenger env vars; chat prefs on `users.gr_*` |
+
+Intervals and limits are `app_settings`, not env: `<provider>.check_interval`
+(gr 60s, nike 10m), `<provider>.max_rps` (gr 0.5, nike 0.2), `alert_repeat`
+(10m), `heartbeat_every` (6h; "0s" = off). Read through a 30 s cache.
 
 ## Stack
 
@@ -37,7 +44,8 @@ Parsers today:
 
 ```
 cmd/jarvis/main.go       entrypoint: load .env, then subcommand
-                           serve (default): config.FromEnv(), log.Setup(), db.Open,
+                           serve (default): config.FromEnv() (warns about
+                             obsolete env vars), log.Setup(), db.Open,
                              migrate up if MIGRATE_ON_START, bot.New(cfg), Run
                              until SIGINT/SIGTERM, close pool
                            migrate up|down|status: config.MigrateFromEnv() (DB +
@@ -58,7 +66,7 @@ docker-compose.yml       postgres (healthcheck, pgdata volume, 127.0.0.1:5432) +
 data/                    legacy JSON state (subscribers.json, gr_searches.json) for
                          `jarvis import-json`; gitignored
 internal/
-  platform/config/       the ONLY place env is read: Config{Telegram, Parsers,
+  platform/config/       the ONLY place env is read: Config{Telegram, Providers,
                          WebApp, GR, Nike, Log, DB}, defaults, validation collecting
                          all errors; Load(lookup) for tests, FromEnv() for main,
                          LoadMigrate/MigrateFromEnv, TestDatabaseURL()
@@ -70,15 +78,21 @@ internal/
     migrations/          goose SQL files, embedded (0001_init.sql = full Phase 1
                          schema + app_settings seed; 0002_chat_prefs.sql =
                          users.gr_subscribed/gr_muted/gr_heartbeat_off,
-                         watches.warned_not_found)
-    queries/             sqlc SQL (users, watches, app_settings)
+                         watches.warned_not_found; 0003 = nike settings)
+    queries/             sqlc SQL (users, watches, polls, notifications, app_settings)
     users.go             Users repo: UpsertFromTelegram (lang only on insert),
                          Ensure, ByID, ByTelegramID, SetLang, TouchLastSeen,
                          MarkBlockedBot, GR prefs + GRTargets, ImportLegacy
     watches.go           Watches repo (all user-scoped): Create, Get, ListActive*,
                          CountActiveByUser, Cancel, CancelAll, ExpireBefore,
                          UpdateResult, SetLastAlert, SetWarned, SetMuted, …;
-                         Watch = row + owner TelegramID
+                         Watch = row + owner TelegramID; ListSchedulable /
+                         GetSchedulable (all owners, effective mute/heartbeat
+                         flags incl. users.gr_*) for the scheduler only
+    polls.go             Polls repo: poll_runs insert/count, latest snapshot per
+                         (train, class), snapshot insert
+    notifications.go     Notifications repo: Insert, Pending, MarkSent,
+                         MarkAttempt (failed after N)
     settings.go          Settings repo: GetSetting[T], Set; 30 s read cache
     repo.go              ErrNotFound, DBTX (pool or tx)
     storedb/             sqlc-generated code — DO NOT EDIT, `make sqlc`
@@ -87,35 +101,56 @@ internal/
   platform/log/          slog setup (LOG_FORMAT text|json, LOG_LEVEL); For(name)
                          = default logger with component attr
   bot/bot.go             composition root: takes *config.Config + DB, builds tg
-                         client + repos, registers parsers (skips misconfigured
-                         ones), command dispatch (upserts the sender's users row
-                         in private chats), /start /help /status /app, help
-                         text, DISABLED_PARSERS; Run waits ≤5 s for parsers on
-                         shutdown
+                         client + repos, enabled providers (DISABLED_PROVIDERS),
+                         one watch.Scheduler, notify.DirectSender, command
+                         handlers (bot.Commands: Name/Handle/StatusLine);
+                         dispatch (upserts the sender's users row in private
+                         chats), /start /help /status /app; Run starts
+                         scheduler + sender, waits ≤5 s for them on shutdown
   bot/tunnel.go          discovers the quick-tunnel URL from cloudflared's
                          metrics /quicktunnel, re-checks every minute
-  parser/parser.go       Parser interface: Name / Run / Handle / StatusLine
-  tg/tg.go               minimal Telegram Bot API client (SendTo, Broadcast,
+  watch/
+    provider.go          Provider interface (Name, ValidateParams, TargetKey,
+                         Poll, Match), Observation/SeatItem/MatchResult,
+                         optional Renderer (alert/warning/expired texts, Label),
+                         Registry
+    scheduler.go         Scheduler: Tick every 5 s — daily expiry (Tbilisi date),
+                         load active watches, group by (provider, target_key),
+                         poll each due target once (interval ±20 % jitter),
+                         record poll_runs, diff → seat_snapshots, Match →
+                         UpdateResult, alert/warning/heartbeat → notifications;
+                         CheckNow(ids…) for commands/API (rate-limited, no
+                         alerts); States() for /status
+    limits.go            token bucket per provider (<provider>.max_rps, burst =
+                         max(1, rate)), circuit breaker (5 failures → open 5 min,
+                         half-open trial), per-target backoff (×2, cap 15 min)
+    pgstore.go           Postgres Store adapter + SettingsFrom (app_settings)
+  providers/gr/          gr.com.ge provider: request building (default POST /
+                         API_URL / API_CURL_FILE overrides), ride parsing,
+                         findRide/diagnose, Poll/Match/Renderer, schedule.go
+                         (schedules/core), trains.go Trains() (timetable merged
+                         with seats), stations/ParseDirection/RouteLabel;
+                         testdata/ = real captured responses
+  providers/nike/        Nike provider (discover availability API); testdata/
+  notify/direct.go       TEMPORARY sender (until T05): pending notifications →
+                         tg.Send, mark sent / count attempts
+  tg/tg.go               minimal Telegram Bot API client (Send → error, SendTo, Broadcast,
                          SendWebAppButton, SetMenuButton, long-poll Listen →
                          Message{ChatID, From{ID, Username, FirstName,
                          LanguageCode}, Cmd, Args})
   importjson/            one-time import of subscribers.json + gr_searches.json
                          (one tx, idempotent, dry-run = rollback)
-  nike/nike.go           Nike Monitor (implements Parser)
+  nike/nike.go           /nike_* commands (App) over the scheduler
   nike/storage.go        nike.Store interface + DBStore (subscription = watch row)
   gr/
-    gr.go                GR Watcher (implements Parser): config, request building
-                         (default POST / API_URL / API_CURL_FILE overrides), ride
-                         parsing, poll loop, alerts, heartbeat, /gr_* commands
+    gr.go                /gr_* commands (App): search/list/cancel/check/trains/
+                         prefs/status; checks go through Checker (= scheduler
+                         CheckNow), trains through the provider
     storage.go           Search type, gr.Store interface (consumer-side, faked
                          in tests by memstore_test.go) and DBStore: Search ↔
-                         watches row (params {from,to,date,dep_time,train_no},
-                         target_key "from-to-date"), chat prefs ↔ users.gr_*
-    schedule.go          schedules/core endpoint (full timetable, incl. trains
-                         before sales open); different station ids than ticket-search
-    api.go               structured API over the Watcher for the Mini App
-                         (Directions, TrainsFor, SearchList, CreateSearch, …)
-    testdata/            real captured API responses used by tests
+                         watches row, chat prefs ↔ users.gr_*
+    api.go               structured API for the Mini App (Directions, TrainsFor,
+                         SearchList, CreateSearch, DeleteSearch, CheckSearch)
   webapp/
     server.go            Mini App HTTP server + JSON API (/api/meta, /api/trains,
                          /api/searches CRUD, /api/searches/{id}/check)
@@ -127,25 +162,29 @@ internal/
 
 - **Command dispatch** (`bot.dispatch`): global commands first (`start`, `help`,
   `app`, `trains`, `status`); otherwise split `cmd` on the first `_` →
-  `parsers[name].Handle(chatID, action, args)`. Empty reply = unknown command.
-- **Alerts**: GR looks up alertable chats once per poll (`Store.Targets`:
-  users.gr_subscribed and not gr_muted) and alerts only the chat that owns the
-  search; re-alerts throttled by `ALERT_REPEAT` via persisted
-  `watches.last_alert_at`. Nike broadcasts to chats with an active, unmuted nike
-  watch.
-- **Persistence**: parsers depend on their own `Store` interface; production
+  `commands[name].Handle(chatID, action, args)`. Empty reply = unknown command.
+- **Polling** (`watch.Scheduler`): one request per (provider, target) per
+  interval no matter how many users watch it. A target is skipped while not
+  due, while the provider's breaker is open, or when the rate limiter has no
+  token (retried next tick). Bad params / disabled providers are skipped.
+- **Alerts**: a watch alerts its owner when it becomes available, or when
+  `alert_repeat` passed since `last_alert_at`, unless effectively muted (watch
+  muted, or for gr the user's `gr_muted` / not `gr_subscribed`). "Train not
+  found" warns once (`warned_not_found`). Expiry and heartbeats
+  (`heartbeat_every`, one summary per user, skips heartbeat-off) are
+  notifications too. Everything lands in `notifications` (payload `{"text": …}`)
+  and `notify.DirectSender` sends it.
+- **Persistence**: command packages depend on their own `Store` interface; production
   adapters (`gr.DBStore`, `nike.DBStore`) wrap the `internal/store` repos. Every
   call gets its own ≤10 s context; a storage error is logged and the user gets
   "⚠️ Storage problem". Cancel/expire set `watches.status`, rows are never deleted.
-- **GR train listing** (`gr.mergedTrains`): schedules/core is source of truth,
-  enriched with seats from ticket-search; either may fail alone.
-- **GR watch loop**: polls ticket-search every `CHECK_INTERVAL`, grouped by
-  route+date (`routeKey`) so one request serves many searches.
+- **GR train listing** (`providers/gr.Trains`): schedules/core is source of
+  truth, enriched with seats from ticket-search; either may fail alone.
 - **Mini App auth**: client sends `Authorization: tma <initData>`; server
   verifies the HMAC against the bot token and derives the chat id. Never trust a
   chat id from the request body. initData max age 12h.
 - **Mini App only exists if** `WEBAPP_URL` or `WEBAPP_TUNNEL_METRICS` is set
-  **and** the gr parser is enabled. Fixed `WEBAPP_URL` wins; otherwise the URL is
+  **and** gr is enabled. Fixed `WEBAPP_URL` wins; otherwise the URL is
   discovered from cloudflared (`--metrics` → `GET /quicktunnel`) and stays ""
   until found (`/app` then replies "still starting").
 
@@ -165,8 +204,8 @@ go run ./cmd/jarvis    # bare bot, no tunnel (Mini App only if WEBAPP_URL set)
 ```
 
 The bot needs `TELEGRAM_BOT_TOKEN`, `DATABASE_URL` (reachable Postgres) and at
-least one configured parser; a parser
-with missing/invalid config is skipped with a log warning. Mini App needs a
+least one enabled provider; nike commands are skipped with a warning when its
+product env vars are missing. Mini App needs a
 public HTTPS URL — `run.sh` / compose provide one via cloudflared automatically.
 
 Only one `getUpdates` listener per token can run — don't start a second bot
@@ -175,25 +214,26 @@ instance against the same token while one is running (Telegram returns 409).
 ## Config (env, see `.env.example`)
 
 - Shared: `TELEGRAM_BOT_TOKEN` (required), `TELEGRAM_CHAT_ID` (optional bootstrap
-  subscriber), `DISABLED_PARSERS` (comma-separated),
+  subscriber), `DISABLED_PROVIDERS` (comma-separated; legacy `DISABLED_PARSERS`
+  still accepted),
   `WEBAPP_URL`, `WEBAPP_TUNNEL_METRICS`, `WEBAPP_ADDR` (default `:8090`),
   `LOG_FORMAT` (`text`|`json`), `LOG_LEVEL` (`debug`|`info`|`warn`|`error`).
 - DB: `DATABASE_URL` (required), `DB_MAX_CONNS` (default 10), `MIGRATE_ON_START`
   (default true), `POSTGRES_PASSWORD` / `POSTGRES_PORT` (compose only),
   `TEST_DATABASE_URL` (DB tests).
-- Nike: `GROUP_KEY`, `STYLE_COLOR`, `TARGET_SIZES`, `MARKETPLACE`, `LANGUAGE`,
-  `POLL_INTERVAL`, `NOTIFY_ON_START`.
+- Nike: `GROUP_KEY`, `STYLE_COLOR`, `TARGET_SIZES`, `MARKETPLACE`, `LANGUAGE`.
 - GR: `ROUTE_TYPE`, `PASSENGERS`, `CHILD_PASSENGERS`,
-  `DISABLED_PASSENGERS`, `CHECK_INTERVAL`, `ALERT_REPEAT`, `HEARTBEAT_EVERY`,
-  optional request overrides `API_CURL_FILE` > `API_URL`/`API_METHOD`/`API_BODY`/
+  `DISABLED_PASSENGERS`, optional request overrides `API_CURL_FILE` > `API_URL`/`API_METHOD`/`API_BODY`/
   `API_HEADERS_JSON`.
 
 All env is read in `internal/platform/config` — nowhere else calls
 `os.Getenv`. Empty value = unset for most vars (run.sh relies on exporting
 `WEBAPP_URL=""`); GR string vars honour set-but-empty (e.g. `API_CURL_FILE=`).
-Durations accept Go syntax or bare minutes. Invalid values fail startup with all
-problems listed; a parser named in `DISABLED_PARSERS` isn't validated; missing
-Nike required vars only skip the nike parser.
+Invalid values fail startup with all problems listed; a provider named in
+`DISABLED_PROVIDERS` isn't validated; missing Nike product vars only skip the
+nike commands. `CHECK_INTERVAL`, `ALERT_REPEAT`, `HEARTBEAT_EVERY`,
+`POLL_INTERVAL`, `NOTIFY_ON_START` are obsolete (app_settings now): if set,
+startup logs a warning and ignores them.
 
 When adding an env var: add a field to the right section in
 `internal/platform/config`, a default/validation in `Load`, a test case, an
@@ -201,12 +241,15 @@ entry in `.env.example` with a comment, and README if user-facing.
 
 ## Conventions
 
-- One package per parser under `internal/<name>`, constructor
-  `New(cfg config.<Section>, st <pkg>.Store, t *tg.Telegram) (*T, error)`
-  returning an error when config is unusable; register it in `bot.New`. Commands are `/<name>_<action>`;
-  update `bot.helpText` and README's command list when adding commands.
-- Parsers are independent: `bot.runSafe` recovers panics per parser. Keep
-  in-memory shared state behind mutexes.
+- New source = a provider in `internal/providers/<name>` implementing
+  `watch.Provider` (+ `watch.Renderer` for its texts) with fixture tests, plus a
+  commands package `internal/<name>` implementing `bot.Commands`; register both
+  in `bot.New` and seed `<name>.check_interval` / `<name>.max_rps` in a
+  migration. Commands are `/<name>_<action>`; update `bot.helpText` and
+  README's command list when adding commands.
+- Providers never poll on their own and never send Telegram messages; the
+  scheduler polls, `notifications` carries messages. Keep in-memory shared
+  state behind mutexes.
 - Persisted state is Postgres only. Keep `watches.params` JSON keys stable
   (existing rows depend on them). Define the persistence interface in the
   consuming package and fake it in tests; DB tests cover the adapter.
@@ -241,10 +284,13 @@ and must be updated as tasks land.
 
 ## Known gaps / current state (as of 2026-12-25)
 
-- `app_settings` (Settings repo) is not read by the bot yet; GR intervals and
-  ALERT_REPEAT still come from env (seeded defaults differ: 60s / 10m).
-- Search ids are global watch ids now (renumbered by the import).
-- No tests for `nike`, `tg`; `bot` only covers user recording.
+- Notification sending is the temporary `notify.DirectSender` (no per-chat
+  rate limit, no blocked-user handling, no buttons, English only) — T05.
+- No leader lock yet: never run two instances on one database (double polls
+  and double alerts) — T05.
+- Search ids are global watch ids (renumbered by the import).
+- No tests for the `nike` commands package or `tg`; `bot` only covers user
+  recording.
 - Nike is still configured process-wide via env (one product for all chats);
   roadmap is per-chat `/nike_watch` like GR.
 - Mini App covers GR only. Quick-tunnel URL changes on every tunnel restart

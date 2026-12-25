@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // env builds a LookupFunc over a fixed map, so tests never touch the real
@@ -30,17 +29,16 @@ func TestDefaults(t *testing.T) {
 	c := mustLoad(t, map[string]string{"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x"})
 
 	want := &Config{
-		Telegram: Telegram{Token: "tok"},
-		Parsers:  Parsers{Disabled: map[string]bool{}},
-		WebApp:   WebApp{Addr: ":8090"},
+		Telegram:  Telegram{Token: "tok"},
+		Providers: Providers{Disabled: map[string]bool{}},
+		WebApp:    WebApp{Addr: ":8090"},
 		GR: GR{
 			Passengers: "1", Child: "0", Disabled: "0",
-			Interval: 5 * time.Minute, AlertRepeat: 30 * time.Minute, HeartbeatEver: 0,
 			APIEndpoint: DefaultGREndpoint, ScheduleEndpoint: DefaultGRScheduleEndpoint,
 			CurlFile:   "request.curl",
 			APIHeaders: map[string]string{},
 		},
-		Nike: Nike{Marketplace: "US", Language: "en", Interval: 10 * time.Minute, NotifyOnStart: true},
+		Nike: Nike{Marketplace: "US", Language: "en"},
 		Log:  Log{Format: "text", Level: slog.LevelInfo},
 		DB:   DB{URL: "postgres://x", MaxConns: 10, MigrateOnStart: true},
 	}
@@ -56,21 +54,16 @@ func TestOverrides(t *testing.T) {
 		"DB_MAX_CONNS":          "4",
 		"MIGRATE_ON_START":      "false",
 		"TELEGRAM_CHAT_ID":      "42",
-		"DISABLED_PARSERS":      " Nike , ,gr",
+		"DISABLED_PROVIDERS":    " Nike , ,gr",
 		"WEBAPP_URL":            "https://x.example",
 		"WEBAPP_TUNNEL_METRICS": "http://127.0.0.1:20241",
 		"WEBAPP_ADDR":           ":9000",
 		"PASSENGERS":            "2",
 		"ROUTE_TYPE":            "1",
-		"CHECK_INTERVAL":        "2m",
-		"ALERT_REPEAT":          "15", // bare number = minutes
-		"HEARTBEAT_EVERY":       "6h",
 		"API_HEADERS_JSON":      `{"Cookie":"a=b"}`,
 		"GROUP_KEY":             "G",
 		"STYLE_COLOR":           "if2857-600",
 		"TARGET_SIZES":          "10, 10.5,",
-		"POLL_INTERVAL":         "30s",
-		"NOTIFY_ON_START":       "false",
 		"LOG_FORMAT":            "JSON",
 		"LOG_LEVEL":             "debug",
 	})
@@ -80,20 +73,15 @@ func TestOverrides(t *testing.T) {
 		got, want any
 	}{
 		{"chat id", c.Telegram.BootstrapChatID, "42"},
-		{"disabled", c.Parsers.Disabled, map[string]bool{"nike": true, "gr": true}},
+		{"disabled", c.Providers.Disabled, map[string]bool{"nike": true, "gr": true}},
 		{"webapp url", c.WebApp.URL, "https://x.example"},
 		{"tunnel", c.WebApp.TunnelMetrics, "http://127.0.0.1:20241"},
 		{"addr", c.WebApp.Addr, ":9000"},
 		{"passengers", c.GR.Passengers, "2"},
 		{"route type", c.GR.RouteType, 1},
-		{"interval", c.GR.Interval, 2 * time.Minute},
-		{"alert repeat", c.GR.AlertRepeat, 15 * time.Minute},
-		{"heartbeat", c.GR.HeartbeatEver, 6 * time.Hour},
 		{"headers", c.GR.APIHeaders, map[string]string{"Cookie": "a=b"}},
 		{"style", c.Nike.StyleColor, "IF2857-600"},
 		{"sizes", c.Nike.TargetSizes, map[string]bool{"10": true, "10.5": true}},
-		{"poll", c.Nike.Interval, 30 * time.Second},
-		{"notify", c.Nike.NotifyOnStart, false},
 		{"log format", c.Log.Format, "json"},
 		{"log level", c.Log.Level, slog.LevelDebug},
 		{"db url", c.DB.URL, "postgres://u:p@h/db"},
@@ -126,10 +114,24 @@ func TestEmptySemantics(t *testing.T) {
 	}
 }
 
-func TestIntervalFloor(t *testing.T) {
-	c := mustLoad(t, map[string]string{"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x", "CHECK_INTERVAL": "10s"})
-	if c.GR.Interval != time.Minute {
-		t.Fatalf("Interval = %s, want 1m floor", c.GR.Interval)
+func TestDisabledProvidersLegacyName(t *testing.T) {
+	c := mustLoad(t, map[string]string{"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x", "DISABLED_PARSERS": "nike"})
+	if !c.Providers.Disabled["nike"] {
+		t.Fatal("DISABLED_PARSERS should still be accepted")
+	}
+	c = mustLoad(t, map[string]string{"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x",
+		"DISABLED_PARSERS": "nike", "DISABLED_PROVIDERS": "gr"})
+	if c.Providers.Disabled["nike"] || !c.Providers.Disabled["gr"] {
+		t.Fatalf("DISABLED_PROVIDERS should win: %v", c.Providers.Disabled)
+	}
+}
+
+func TestObsoleteVarsReported(t *testing.T) {
+	c := mustLoad(t, map[string]string{"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x",
+		"CHECK_INTERVAL": "1m", "HEARTBEAT_EVERY": "0"})
+	if len(c.Ignored) != 2 || !strings.Contains(c.Ignored[0], "app_settings key gr.check_interval") ||
+		!strings.Contains(c.Ignored[1], "heartbeat_every") {
+		t.Fatalf("ignored = %v", c.Ignored)
 	}
 }
 
@@ -150,18 +152,13 @@ func TestInvalid(t *testing.T) {
 			want: []string{"DB_MAX_CONNS must be between 1 and 1000", `MIGRATE_ON_START: invalid boolean "maybe"`},
 		},
 		{
-			name: "invalid durations",
-			env:  map[string]string{"TELEGRAM_BOT_TOKEN": "t", "DATABASE_URL": "postgres://x", "CHECK_INTERVAL": "abc", "POLL_INTERVAL": "1x"},
-			want: []string{`CHECK_INTERVAL: invalid duration "abc"`, `POLL_INTERVAL: invalid duration "1x"`},
-		},
-		{
 			name: "all errors at once",
 			env: map[string]string{
-				"ALERT_REPEAT": "soon", "ROUTE_TYPE": "x", "API_HEADERS_JSON": "{",
+				"ROUTE_TYPE": "x", "API_HEADERS_JSON": "{",
 				"LOG_FORMAT": "xml", "LOG_LEVEL": "loud",
 			},
 			want: []string{
-				"TELEGRAM_BOT_TOKEN is required", "ALERT_REPEAT", "ROUTE_TYPE",
+				"TELEGRAM_BOT_TOKEN is required", "ROUTE_TYPE",
 				"API_HEADERS_JSON", "LOG_FORMAT", "LOG_LEVEL",
 			},
 		},
@@ -184,11 +181,11 @@ func TestInvalid(t *testing.T) {
 func TestDisabledParserNotValidated(t *testing.T) {
 	c := mustLoad(t, map[string]string{
 		"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x",
-		"DISABLED_PARSERS": "nike",
-		"POLL_INTERVAL":    "garbage",
+		"DISABLED_PARSERS": "gr",
+		"ROUTE_TYPE":       "garbage",
 	})
-	if c.Nike.Interval != 10*time.Minute {
-		t.Fatalf("disabled nike should fall back to default, got %s", c.Nike.Interval)
+	if c.GR.RouteType != 0 {
+		t.Fatalf("disabled gr should fall back to default, got %d", c.GR.RouteType)
 	}
 }
 

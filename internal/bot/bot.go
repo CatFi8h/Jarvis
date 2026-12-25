@@ -1,7 +1,8 @@
-// Package bot is the application service: it takes the loaded config, wires the shared
-// Telegram client, subscriber registry and parsers, and owns the runtime
-// lifecycle (parser goroutines + the single command listener). main is just an
-// entrypoint that constructs a Bot and runs it.
+// Package bot is the application service: it takes the loaded config and the
+// database, wires the Telegram client, the watch providers and scheduler, the
+// notification sender and the per-provider command handlers, and owns the
+// runtime lifecycle (scheduler + sender goroutines + the single command
+// listener). main is just an entrypoint that constructs a Bot and runs it.
 package bot
 
 import (
@@ -18,21 +19,34 @@ import (
 
 	"jarvis-bot/internal/gr"
 	"jarvis-bot/internal/nike"
-	"jarvis-bot/internal/parser"
+	"jarvis-bot/internal/notify"
 	"jarvis-bot/internal/platform/config"
 	platformlog "jarvis-bot/internal/platform/log"
+	grprov "jarvis-bot/internal/providers/gr"
+	nikeprov "jarvis-bot/internal/providers/nike"
 	"jarvis-bot/internal/store"
 	"jarvis-bot/internal/tg"
+	"jarvis-bot/internal/watch"
 	"jarvis-bot/internal/webapp"
 )
 
-// Bot wires the Telegram client, subscriber registry and configured parsers, and
-// routes incoming commands to the addressed parser.
+// Commands is a provider's chat interface: /<name>_<action> handling and a
+// per-chat status block.
+type Commands interface {
+	Name() string
+	Handle(chatID, action, args string) string
+	StatusLine(chatID string) string
+}
+
+// Bot wires the Telegram client, scheduler, sender and command handlers, and
+// routes incoming commands to the addressed handler.
 type Bot struct {
-	tg      *tg.Telegram
-	users   UserStore
-	parsers map[string]parser.Parser
-	help    string // precomputed help/usage text
+	tg       *tg.Telegram
+	users    UserStore
+	commands map[string]Commands
+	sched    *watch.Scheduler
+	sender   *notify.DirectSender
+	help     string // precomputed help/usage text
 
 	web           *webapp.Server // Mini App backend; nil when the Mini App is off
 	webURL        atomic.Value   // string: public HTTPS URL of the Mini App ("" until known)
@@ -44,16 +58,16 @@ type UserStore interface {
 	UpsertFromTelegram(ctx context.Context, tgID int64, username, firstName, lang string) (store.User, error)
 }
 
-// subscriber is implemented by parsers that can opt a chat in without a
-// command (TELEGRAM_CHAT_ID bootstrap).
+// subscriber is implemented by command handlers that can opt a chat in without
+// a command (TELEGRAM_CHAT_ID bootstrap).
 type subscriber interface {
 	Subscribe(chatID string) error
 }
 
-// New is the composition root: it takes the loaded config and the database,
-// builds the shared dependencies, registers every parser whose config is usable
-// (skipping the rest), and returns a ready-to-run Bot. It errors if no parser is
-// configured.
+// New is the composition root: it builds the repositories, the enabled
+// providers (DISABLED_PROVIDERS turns one off; nike also needs its product
+// config), one scheduler over all of them, the temporary notification sender
+// and the command handlers. It errors if no provider is enabled.
 func New(cfg *config.Config, db store.DBTX) (*Bot, error) {
 	log := logger()
 	token := cfg.Telegram.Token
@@ -62,44 +76,62 @@ func New(cfg *config.Config, db store.DBTX) (*Bot, error) {
 	watches := store.NewWatches(db)
 	tgc := &tg.Telegram{Token: token, HTTP: &http.Client{Timeout: 20 * time.Second}}
 
-	// Register parsers. A parser whose config is missing/invalid is skipped with
-	// a warning so the others still run — parsers are independent.
-	// DISABLED_PARSERS (comma-separated names) turns a parser off even when its
-	// config is present.
-	disabled := cfg.Parsers.Disabled
-	parsers := map[string]parser.Parser{}
-	if disabled["nike"] {
-		log.Info("nike parser disabled via DISABLED_PARSERS")
-	} else if p, err := nike.New(cfg.Nike, nike.NewDBStore(cfg.Nike, users, watches), tgc); err != nil {
-		log.Warn("nike parser disabled", "err", err)
-	} else {
-		parsers[p.Name()] = p
-	}
-	var grw *gr.Watcher
+	disabled := cfg.Providers.Disabled
+	var providers []watch.Provider
+	var grp *grprov.Provider
 	if disabled["gr"] {
-		log.Info("gr parser disabled via DISABLED_PARSERS")
-	} else if p, err := gr.New(cfg.GR, gr.NewDBStore(users, watches), tgc); err != nil {
-		log.Warn("gr parser disabled", "err", err)
+		log.Info("gr disabled via DISABLED_PROVIDERS")
 	} else {
-		parsers[p.Name()] = p
-		grw = p
+		grp = grprov.New(cfg.GR)
+		providers = append(providers, grp)
 	}
-	if len(parsers) == 0 {
-		return nil, fmt.Errorf("no parsers configured — set at least one parser's env vars (see .env.example)")
+	nikeOn := false
+	if disabled["nike"] {
+		log.Info("nike disabled via DISABLED_PROVIDERS")
+	} else {
+		nikeOn = true
+		providers = append(providers, nikeprov.New())
+	}
+	if len(providers) == 0 {
+		return nil, fmt.Errorf("no providers enabled — check DISABLED_PROVIDERS (see .env.example)")
+	}
+
+	sched := watch.NewScheduler(watch.NewRegistry(providers...),
+		watch.NewPGStore(watches, store.NewPolls(db), store.NewNotifications(db)),
+		watch.SettingsFrom{S: store.NewSettings(db)}, nil)
+
+	commands := map[string]Commands{}
+	var grApp *gr.App
+	if grp != nil {
+		grApp = gr.New(grp, gr.NewDBStore(users, watches), sched)
+		commands[grApp.Name()] = grApp
+	}
+	if nikeOn {
+		if app, err := nike.New(cfg.Nike, nike.NewDBStore(cfg.Nike, users, watches), sched); err != nil {
+			// The provider still polls existing nike watches; only new
+			// subscriptions need the product config.
+			log.Warn("nike commands disabled", "err", err)
+		} else {
+			commands[app.Name()] = app
+		}
+	}
+	if len(commands) == 0 {
+		return nil, fmt.Errorf("no commands available — configure gr or nike (see .env.example)")
 	}
 
 	// Optional bootstrap subscriber from .env (legacy single-chat setups).
 	if chat := cfg.Telegram.BootstrapChatID; chat != "" {
-		for n, p := range parsers {
-			if s, ok := p.(subscriber); ok {
+		for n, c := range commands {
+			if s, ok := c.(subscriber); ok {
 				if err := s.Subscribe(chat); err != nil {
-					log.Warn("bootstrap subscribe failed", "parser", n, "err", err)
+					log.Warn("bootstrap subscribe failed", "provider", n, "err", err)
 				}
 			}
 		}
 	}
 
-	b := &Bot{tg: tgc, users: users, parsers: parsers}
+	b := &Bot{tg: tgc, users: users, commands: commands, sched: sched,
+		sender: notify.NewDirectSender(store.NewNotifications(db), tgc)}
 	b.webURL.Store("")
 
 	// Optional Telegram Mini App: needs a public HTTPS URL that fronts the local
@@ -107,10 +139,10 @@ func New(cfg *config.Config, db store.DBTX) (*Bot, error) {
 	// discovered from a cloudflared quick tunnel (WEBAPP_TUNNEL_METRICS).
 	webURL, metrics := cfg.WebApp.URL, cfg.WebApp.TunnelMetrics
 	if webURL != "" || metrics != "" {
-		if grw == nil {
-			log.Warn("webapp disabled: Mini App is configured but the gr parser is not")
+		if grApp == nil {
+			log.Warn("webapp disabled: Mini App is configured but gr is not")
 		} else {
-			b.web = webapp.New(cfg.WebApp.Addr, token, grw)
+			b.web = webapp.New(cfg.WebApp.Addr, token, grApp)
 			if webURL != "" {
 				b.webURL.Store(webURL)
 			} else {
@@ -125,26 +157,26 @@ func New(cfg *config.Config, db store.DBTX) (*Bot, error) {
 
 func logger() *slog.Logger { return platformlog.For("bot") }
 
-// Run starts each parser's independent poll loop and then blocks on the single
-// Telegram command listener until ctx is cancelled.
+// Run starts the scheduler and the notification sender, then blocks on the
+// single Telegram command listener until ctx is cancelled.
 func (b *Bot) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	for _, p := range b.parsers {
+	for name, fn := range map[string]func(context.Context){"scheduler": b.sched.Run, "sender": b.sender.Run} {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			b.runSafe(ctx, p)
+			runSafe(ctx, name, fn)
 		}()
 	}
-	// After the listener stops, give parsers a moment to finish their shutdown
-	// work (e.g. the "watcher stopped" notice) while the database is still open.
+	// After the listener stops, let the loops finish their current step while
+	// the database is still open (the whole shutdown must stay under 10 s).
 	defer func() {
 		done := make(chan struct{})
 		go func() { wg.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(parserStopWait):
-			logger().Warn("parsers still stopping, exiting anyway")
+		case <-time.After(stopWait):
+			logger().Warn("background loops still stopping, exiting anyway")
 		}
 	}()
 	if b.web != nil {
@@ -155,28 +187,27 @@ func (b *Bot) Run(ctx context.Context) {
 			logger().Warn("menu button", "err", err)
 		}
 	}
-	logger().Info("started", "parsers", strings.Join(b.sortedNames(), ", "))
+	logger().Info("started", "commands", strings.Join(b.sortedNames(), ", "))
 	b.tg.Listen(ctx, b.dispatch)
 }
 
-// runSafe runs a parser's loop, recovering from a panic so one parser crashing
-// doesn't take down the others.
-func (b *Bot) runSafe(ctx context.Context, p parser.Parser) {
+// runSafe runs a background loop, recovering from a panic so it can't take
+// the process down.
+func runSafe(ctx context.Context, name string, fn func(context.Context)) {
 	defer func() {
 		if r := recover(); r != nil {
-			logger().Error("parser panicked", "parser", p.Name(), "panic", r)
+			logger().Error("background loop panicked", "loop", name, "panic", r)
 		}
 	}()
-	p.Run(ctx)
+	fn(ctx)
 }
 
-// parserStopWait bounds how long Run waits for parsers after ctx ends (the
-// whole shutdown must stay under 10 s).
-const parserStopWait = 5 * time.Second
+// stopWait bounds how long Run waits for background loops after ctx ends.
+const stopWait = 5 * time.Second
 
 // dispatch records the sender and routes an incoming command to a global
-// handler or the addressed parser. Namespaced commands are
-// "/<parser>_<action> <args>".
+// handler or the addressed provider's commands. Namespaced commands are
+// "/<provider>_<action> <args>".
 func (b *Bot) dispatch(m tg.Message) {
 	b.recordUser(m)
 	chatID, cmd, args := m.ChatID, strings.TrimPrefix(m.Cmd, "/"), m.Args
@@ -198,7 +229,7 @@ func (b *Bot) dispatch(m tg.Message) {
 	}
 
 	if name, action, ok := strings.Cut(cmd, "_"); ok {
-		if p, exists := b.parsers[name]; exists {
+		if p, exists := b.commands[name]; exists {
 			if reply := p.Handle(chatID, action, args); reply != "" {
 				b.tg.SendTo(chatID, reply)
 				return
@@ -226,21 +257,21 @@ func (b *Bot) sendAppButton(chatID string) {
 // appURL is the Mini App's current public URL, "" while not yet discovered.
 func (b *Bot) appURL() string { return b.webURL.Load().(string) }
 
-// statusAll concatenates every parser's status line for the requesting chat.
+// statusAll concatenates every provider's status line for the requesting chat.
 func (b *Bot) statusAll(chatID string) string {
 	var sb strings.Builder
 	for _, n := range b.sortedNames() {
 		if sb.Len() > 0 {
 			sb.WriteString("\n\n")
 		}
-		sb.WriteString(b.parsers[n].StatusLine(chatID))
+		sb.WriteString(b.commands[n].StatusLine(chatID))
 	}
 	return sb.String()
 }
 
 func (b *Bot) helpText() string {
 	var sb strings.Builder
-	sb.WriteString("👋 Jarvis bot. Available parsers — subscribe to whichever you want:\n\n")
+	sb.WriteString("👋 Jarvis bot. Available watches — subscribe to whichever you want:\n\n")
 	if b.web != nil {
 		sb.WriteString("🚆 Easiest way to watch trains: /app — opens the Train Watch Mini App (all buttons, no typing).\n\n")
 	}
@@ -260,13 +291,13 @@ func (b *Bot) helpText() string {
 		}
 		sb.WriteString("\n")
 	}
-	sb.WriteString("/status – state of all parsers")
+	sb.WriteString("/status – state of everything you watch")
 	return sb.String()
 }
 
 func (b *Bot) sortedNames() []string {
-	names := make([]string, 0, len(b.parsers))
-	for n := range b.parsers {
+	names := make([]string, 0, len(b.commands))
+	for n := range b.commands {
 		names = append(names, n)
 	}
 	sort.Strings(names)

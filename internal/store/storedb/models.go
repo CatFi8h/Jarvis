@@ -7,8 +7,6 @@ package storedb
 import (
 	"encoding/json"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type AppSetting struct {
@@ -50,15 +48,15 @@ type PollRun struct {
 }
 
 type SeatSnapshot struct {
-	ID         int64          `json:"id"`
-	Provider   string         `json:"provider"`
-	TargetKey  string         `json:"target_key"`
-	TrainNo    string         `json:"train_no"`
-	DepTime    string         `json:"dep_time"`
-	SeatClass  string         `json:"seat_class"`
-	FreeSeats  int32          `json:"free_seats"`
-	Price      pgtype.Numeric `json:"price"`
-	ObservedAt time.Time      `json:"observed_at"`
+	ID         int64     `json:"id"`
+	Provider   string    `json:"provider"`
+	TargetKey  string    `json:"target_key"`
+	TrainNo    string    `json:"train_no"`
+	DepTime    string    `json:"dep_time"`
+	SeatClass  string    `json:"seat_class"`
+	FreeSeats  int32     `json:"free_seats"`
+	Price      *float64  `json:"price"`
+	ObservedAt time.Time `json:"observed_at"`
 }
 
 type Session struct {

@@ -52,9 +52,9 @@ func TestLocalHHMM(t *testing.T) {
 	}
 }
 
-// newMergeWatcher builds a watcher whose schedule endpoint and ticket-search
+// newMergeProvider builds a provider whose schedule endpoint and ticket-search
 // endpoint are served from the two fixtures.
-func newMergeWatcher(t *testing.T) *Watcher {
+func newMergeProvider(t *testing.T) *Provider {
 	t.Helper()
 	sched, err := os.ReadFile("testdata/schedules.json")
 	if err != nil {
@@ -74,7 +74,7 @@ func newMergeWatcher(t *testing.T) *Watcher {
 	}))
 	t.Cleanup(srv.Close)
 
-	return &Watcher{
+	return &Provider{
 		cfg: &Config{
 			APIEndpoint:      srv.URL + "/search",
 			ScheduleEndpoint: srv.URL + "/schedules",
@@ -82,13 +82,12 @@ func newMergeWatcher(t *testing.T) *Watcher {
 			Passengers:       "1",
 		},
 		client: &http.Client{Timeout: 5 * time.Second},
-		store:  newMemStore(),
 	}
 }
 
 func TestMergedTrains(t *testing.T) {
-	w := newMergeWatcher(t)
-	trains, err := w.mergedTrains("chat1", tbilisiCode, batumiCode, "2026-09-08")
+	w := newMergeProvider(t)
+	trains, err := w.Trains(context.Background(), TbilisiCode, BatumiCode, "2026-09-08")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,14 +138,14 @@ func TestMergedTrains(t *testing.T) {
 
 func TestMergedTrainsOriginLabel(t *testing.T) {
 	// Schedule-only international entry (empty ticket-search) → origin set.
-	w := newMergeWatcher(t)
+	w := newMergeProvider(t)
 	srvEmpty := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		_, _ = rw.Write([]byte("[[]]"))
 	}))
 	defer srvEmpty.Close()
 	w.cfg.APIEndpoint = srvEmpty.URL
 
-	trains, err := w.mergedTrains("chat1", tbilisiCode, batumiCode, "2026-09-08")
+	trains, err := w.Trains(context.Background(), TbilisiCode, BatumiCode, "2026-09-08")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,9 +165,9 @@ func TestMergedTrainsOriginLabel(t *testing.T) {
 
 func TestMergedTrainsScheduleDown(t *testing.T) {
 	// Schedule endpoint failing → fall back to ticket-search-only list.
-	w := newMergeWatcher(t)
+	w := newMergeProvider(t)
 	w.cfg.ScheduleEndpoint = "http://127.0.0.1:1/nope"
-	trains, err := w.mergedTrains("chat1", tbilisiCode, batumiCode, "2026-09-08")
+	trains, err := w.Trains(context.Background(), TbilisiCode, BatumiCode, "2026-09-08")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,23 +177,6 @@ func TestMergedTrainsScheduleDown(t *testing.T) {
 	for _, tr := range trains {
 		if !tr.SeatsKnown {
 			t.Errorf("N%d should have known seats in fallback", tr.Number)
-		}
-	}
-}
-
-func TestMergedTrainsWatchedMark(t *testing.T) {
-	w := newMergeWatcher(t)
-	_, _ = w.store.AddSearch(context.Background(), Search{ChatID: "chat1", FromCode: tbilisiCode, ToCode: batumiCode,
-		Date: "2026-09-08", TrainNum: "804", DepTime: "17:10"})
-
-	trains, err := w.mergedTrains("chat1", tbilisiCode, batumiCode, "2026-09-08")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tr := range trains {
-		want := tr.Number == 804
-		if tr.Watched != want {
-			t.Errorf("N%d watched = %v, want %v", tr.Number, tr.Watched, want)
 		}
 	}
 }

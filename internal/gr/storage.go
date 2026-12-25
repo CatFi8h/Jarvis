@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"time"
 
+	grprov "jarvis-bot/internal/providers/gr"
 	"jarvis-bot/internal/store"
 )
 
@@ -42,15 +43,6 @@ type Search struct {
 	Available  bool
 }
 
-// routeKey groups searches that can share one API request.
-func (s *Search) routeKey() routeKey {
-	return routeKey{From: s.FromCode, To: s.ToCode, Date: s.Date}
-}
-
-type routeKey struct {
-	From, To, Date string
-}
-
 // Prefs are a chat's GR preferences.
 type Prefs struct {
 	Subscribed   bool
@@ -58,50 +50,43 @@ type Prefs struct {
 	HeartbeatOff bool // periodic summary off
 }
 
-// Store is what the Watcher needs from persistence. Every chat-scoped method
-// only sees that chat's searches.
+// Store is what the commands need from persistence. Every chat-scoped method
+// only sees that chat's searches. Poll results, alerts and expiry are the watch
+// scheduler's business (internal/watch).
 type Store interface {
 	AddSearch(ctx context.Context, s Search) (Search, error)
 	// CancelSearch cancels one of the chat's active searches (ok=false if
 	// there is no such search for this chat).
 	CancelSearch(ctx context.Context, chatID string, id int64) (s Search, ok bool, err error)
 	CancelAllSearches(ctx context.Context, chatID string) (int, error)
-	// ExpireBefore ends searches dated before date (YYYY-MM-DD) and returns
-	// them so their chats can be told.
-	ExpireBefore(ctx context.Context, date string) ([]Search, error)
-	ActiveSearches(ctx context.Context) ([]Search, error)
 	ChatSearches(ctx context.Context, chatID string) ([]Search, error)
-	SetResult(ctx context.Context, id int64, lastResult string, available bool) error
-	SetLastAlert(ctx context.Context, id int64, at time.Time) error
-	SetWarned(ctx context.Context, id int64, warned bool) error
 
 	Prefs(ctx context.Context, chatID string) (Prefs, error)
 	Subscribe(ctx context.Context, chatID string) error
 	SetMuted(ctx context.Context, chatID string, muted bool) error
 	SetHeartbeatOff(ctx context.Context, chatID string, off bool) error
-	// Targets lists subscribed chats that want alerts (wantAlert) or
-	// heartbeats (!wantAlert).
-	Targets(ctx context.Context, wantAlert bool) ([]string, error)
-}
-
-// WatchParams is the JSON stored in watches.params for a GR search.
-type WatchParams struct {
-	From    string `json:"from"`
-	To      string `json:"to"`
-	Date    string `json:"date"`
-	DepTime string `json:"dep_time,omitempty"`
-	TrainNo string `json:"train_no,omitempty"`
 }
 
 // ParamsOf returns the watches.params JSON for s.
 func ParamsOf(s Search) json.RawMessage {
-	b, _ := json.Marshal(WatchParams{From: s.FromCode, To: s.ToCode, Date: s.Date, DepTime: s.DepTime, TrainNo: s.TrainNum})
+	b, _ := json.Marshal(grprov.Params{From: s.FromCode, To: s.ToCode, Date: s.Date, DepTime: s.DepTime, TrainNo: s.TrainNum})
 	return b
 }
 
-// TargetKey is the dedup key of a search: one ticket-search request serves
-// every search with the same key.
-func TargetKey(from, to, date string) string { return from + "-" + to + "-" + date }
+// TargetKey is the dedup key of a search (see the provider).
+func TargetKey(from, to, date string) string { return grprov.TargetKey(from, to, date) }
+
+// targetShort describes what the search matches on, e.g. "N803 @ 08:00".
+func (s *Search) targetShort() string {
+	p := grprov.Params{DepTime: s.DepTime, TrainNo: s.TrainNum}
+	return p.Target()
+}
+
+// label is "#12 Tbilisi→Batumi 2027-01-15 N803 @ 08:00".
+func (s *Search) label() string {
+	p := grprov.Params{From: s.FromCode, To: s.ToCode, Date: s.Date, DepTime: s.DepTime, TrainNo: s.TrainNum}
+	return p.Label(s.ID)
+}
 
 // DBStore is the Postgres-backed Store.
 type DBStore struct {
@@ -142,7 +127,7 @@ func ParseDay(date string) (time.Time, error) {
 
 // SearchFromWatch maps a watches row back to a Search.
 func SearchFromWatch(w store.Watch) (Search, error) {
-	var p WatchParams
+	var p grprov.Params
 	if err := json.Unmarshal(w.Params, &p); err != nil {
 		return Search{}, fmt.Errorf("watch %d: bad params: %w", w.ID, err)
 	}
@@ -224,33 +209,6 @@ func (d *DBStore) CancelAllSearches(ctx context.Context, chatID string) (int, er
 	return d.watches.CancelAll(ctx, u.ID, name)
 }
 
-func (d *DBStore) ExpireBefore(ctx context.Context, date string) ([]Search, error) {
-	day, err := ParseDay(date)
-	if err != nil {
-		return nil, err
-	}
-	ws, err := d.watches.ExpireBefore(ctx, day)
-	if err != nil {
-		return nil, err
-	}
-	// ExpireBefore covers every provider; only report our own.
-	mine := ws[:0]
-	for _, w := range ws {
-		if w.Provider == name {
-			mine = append(mine, w)
-		}
-	}
-	return searches(mine)
-}
-
-func (d *DBStore) ActiveSearches(ctx context.Context) ([]Search, error) {
-	ws, err := d.watches.ListActive(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	return searches(ws)
-}
-
 func (d *DBStore) ChatSearches(ctx context.Context, chatID string) ([]Search, error) {
 	tgID, err := ParseChatID(chatID)
 	if err != nil {
@@ -267,18 +225,6 @@ func (d *DBStore) ChatSearches(ctx context.Context, chatID string) ([]Search, er
 		return nil, err
 	}
 	return searches(ws)
-}
-
-func (d *DBStore) SetResult(ctx context.Context, id int64, lastResult string, available bool) error {
-	return d.watches.UpdateResult(ctx, id, lastResult, available)
-}
-
-func (d *DBStore) SetLastAlert(ctx context.Context, id int64, at time.Time) error {
-	return d.watches.SetLastAlert(ctx, id, at)
-}
-
-func (d *DBStore) SetWarned(ctx context.Context, id int64, warned bool) error {
-	return d.watches.SetWarned(ctx, id, warned)
 }
 
 func (d *DBStore) Prefs(ctx context.Context, chatID string) (Prefs, error) {
@@ -317,16 +263,4 @@ func (d *DBStore) SetHeartbeatOff(ctx context.Context, chatID string, off bool) 
 		return err
 	}
 	return d.users.SetGRHeartbeatOff(ctx, u.ID, off)
-}
-
-func (d *DBStore) Targets(ctx context.Context, wantAlert bool) ([]string, error) {
-	ids, err := d.users.GRTargets(ctx, wantAlert)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, strconv.FormatInt(id, 10))
-	}
-	return out, nil
 }
