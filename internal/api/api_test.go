@@ -441,7 +441,8 @@ func TestMiddleware(t *testing.T) {
 	res, _ = http.Get(e.srv.URL + "/")
 	b, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if res.StatusCode != 200 || res.Header.Get("X-Frame-Options") != "" || !strings.Contains(string(b), "<html") {
+	// (CI builds Go without the SPA: then webui serves its "not built" page.)
+	if res.StatusCode != 200 || res.Header.Get("X-Frame-Options") != "" || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/html") || len(b) == 0 {
 		t.Fatalf("static %d %v", res.StatusCode, res.Header)
 	}
 	// Body limit.
