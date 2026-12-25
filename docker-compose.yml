@@ -1,13 +1,36 @@
 # Run anywhere with Docker:  docker compose up -d --build
-# Bot + a cloudflared quick tunnel for the Mini App. The bot discovers the
-# tunnel's random URL itself, so .env needs no WEBAPP_URL. State (subscribers,
-# searches) lives in ./data. restart: unless-stopped brings both back after a
-# crash or reboot (as long as Docker itself starts on boot).
+# Bot + Postgres + a cloudflared quick tunnel for the Mini App. The bot
+# discovers the tunnel's random URL itself, so .env needs no WEBAPP_URL.
+# Postgres data lives in the named volume `pgdata`; JSON state (subscribers,
+# searches) still lives in ./data until T03. restart: unless-stopped brings
+# everything back after a crash or reboot (as long as Docker starts on boot).
+#
+# Local dev without the bot: docker compose up -d postgres  (or: make db-up)
 services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: jarvis
+      POSTGRES_DB: jarvis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # Loopback only: reachable from this machine (run.sh, tests), not the LAN.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jarvis -d jarvis"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
   bot:
     build: .
     env_file: .env
     environment:
+      # Inside compose the DB is the `postgres` service, whatever .env says.
+      DATABASE_URL: postgres://jarvis:${POSTGRES_PASSWORD}@postgres:5432/jarvis?sslmode=disable
       SUBSCRIBERS_FILE: /data/subscribers.json
       GR_SEARCHES_FILE: /data/gr_searches.json
       WEBAPP_ADDR: ":8090"
@@ -15,9 +38,15 @@ services:
       WEBAPP_TUNNEL_METRICS: http://tunnel:20241
     volumes:
       - ./data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
   tunnel:
     image: cloudflare/cloudflared:2026.9.0
     command: tunnel --no-autoupdate --metrics 0.0.0.0:20241 --url http://bot:8090
     restart: unless-stopped
+
+volumes:
+  pgdata:

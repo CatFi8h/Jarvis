@@ -43,6 +43,7 @@ type Config struct {
 	GR       GR
 	Nike     Nike
 	Log      Log
+	DB       DB
 }
 
 // Telegram holds the shared bot settings.
@@ -101,6 +102,13 @@ type Nike struct {
 	NotifyOnStart  bool
 }
 
+// DB configures the Postgres connection.
+type DB struct {
+	URL            string // DATABASE_URL, required (postgres://user:pass@host:5432/db?sslmode=disable)
+	MaxConns       int32  // DB_MAX_CONNS, pool size
+	MigrateOnStart bool   // MIGRATE_ON_START, apply pending migrations when serve starts
+}
+
 // Log configures log/slog output.
 type Log struct {
 	Format string     // "text" (default) or "json"
@@ -110,8 +118,20 @@ type Log struct {
 // LookupFunc has the signature of os.LookupEnv.
 type LookupFunc func(key string) (string, bool)
 
-// FromEnv loads the config from the process environment.
+// FromEnv loads the full config (for `serve`) from the process environment.
 func FromEnv() (*Config, error) { return Load(os.LookupEnv) }
+
+// MigrateFromEnv loads the config for `jarvis migrate`, see LoadMigrate.
+func MigrateFromEnv() (*Config, error) { return LoadMigrate(os.LookupEnv) }
+
+// LoadMigrate builds a config in which only the DB and Log sections are
+// filled and validated: running migrations must not require a bot token or
+// parser settings.
+func LoadMigrate(lookup LookupFunc) (*Config, error) {
+	l := &loader{lookup: lookup}
+	c := &Config{Log: l.logSection(), DB: l.dbSection()}
+	return c, l.err()
+}
 
 // Load builds the config from lookup, applying defaults and collecting every
 // validation error into one joined error.
@@ -142,6 +162,7 @@ func Load(lookup LookupFunc) (*Config, error) {
 	}
 
 	c.Log = l.logSection()
+	c.DB = l.dbSection()
 
 	// A disabled parser's section is still filled in, but its values are not
 	// validated: garbage in an env var for a parser that is off must not stop
@@ -149,10 +170,33 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c.GR = l.grSection(!c.Parsers.Disabled["gr"])
 	c.Nike = l.nikeSection(!c.Parsers.Disabled["nike"])
 
-	if len(l.errs) > 0 {
-		return nil, fmt.Errorf("invalid config:\n  - %s", strings.Join(l.errs, "\n  - "))
+	if err := l.err(); err != nil {
+		return nil, err
 	}
 	return c, nil
+}
+
+func (l *loader) err() error {
+	if len(l.errs) == 0 {
+		return nil
+	}
+	return fmt.Errorf("invalid config:\n  - %s", strings.Join(l.errs, "\n  - "))
+}
+
+func (l *loader) dbSection() DB {
+	d := DB{
+		URL:            l.str("DATABASE_URL", ""),
+		MigrateOnStart: l.boolean("MIGRATE_ON_START", true),
+	}
+	if d.URL == "" {
+		l.fail("DATABASE_URL is required (e.g. postgres://jarvis:secret@localhost:5432/jarvis?sslmode=disable)")
+	}
+	if n := l.integer("DB_MAX_CONNS", 10); n < 1 || n > 1000 {
+		l.fail(fmt.Sprintf("DB_MAX_CONNS must be between 1 and 1000, got %d", n))
+	} else {
+		d.MaxConns = int32(n)
+	}
+	return d
 }
 
 func (l *loader) logSection() Log {
@@ -275,6 +319,19 @@ func (l *loader) dur(key string, def time.Duration) time.Duration {
 	return def
 }
 
+func (l *loader) boolean(key string, def bool) bool {
+	v := strings.TrimSpace(l.str(key, ""))
+	if v == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		l.fail(fmt.Sprintf("%s: invalid boolean %q (want true or false)", key, v))
+		return def
+	}
+	return b
+}
+
 func (l *loader) integer(key string, def int) int {
 	v := strings.TrimSpace(l.str(key, ""))
 	if v == "" {
@@ -286,4 +343,12 @@ func (l *loader) integer(key string, def int) int {
 		return def
 	}
 	return n
+}
+
+// TestDatabaseURL returns TEST_DATABASE_URL, the Postgres used by DB tests
+// (internal/store/storetest); "" means DB tests are skipped. It lives here so
+// env is still read in exactly one package.
+func TestDatabaseURL() string {
+	v, _ := os.LookupEnv("TEST_DATABASE_URL")
+	return v
 }

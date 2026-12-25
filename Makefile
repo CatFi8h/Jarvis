@@ -2,7 +2,9 @@
 BIN   ?= bin/jarvis
 IMAGE ?= jarvis-bot
 
-.PHONY: build test vet lint run docker
+SQLC  ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.32.0
+
+.PHONY: build test vet lint run docker sqlc sqlc-check db-up migrate-status
 
 build:
 	go build -o $(BIN) ./cmd/jarvis
@@ -21,3 +23,19 @@ run:
 
 docker:
 	docker build -t $(IMAGE) .
+
+# Regenerate internal/store/storedb from internal/store/queries/*.sql.
+sqlc:
+	$(SQLC) generate
+
+# Fails if the committed generated code is stale (CI).
+sqlc-check: sqlc
+	git diff --exit-code -- internal/store/storedb
+	@test -z "$$(git status --porcelain -- internal/store/storedb)" || { echo "untracked files in internal/store/storedb"; exit 1; }
+
+# Start only Postgres from docker-compose.yml (for run.sh / go run / DB tests).
+db-up:
+	docker compose up -d --wait postgres
+
+migrate-status:
+	go run ./cmd/jarvis migrate status

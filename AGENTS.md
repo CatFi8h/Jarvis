@@ -9,7 +9,9 @@ Guidance for AI coding agents working on this repo. Human-facing docs live in
 **parsers** (pollers). Each parser runs its own poll loop and owns namespaced
 chat commands (`/<parser>_<action>`). A shared, JSON-persisted subscriber
 registry lets each chat opt in per parser. The GR parser also has a Telegram
-**Mini App** (button UI) served by an embedded HTTP server.
+**Mini App** (button UI) served by an embedded HTTP server. Postgres is
+connected and migrated on start, but nothing reads or writes it yet (T03 moves
+the JSON state into it).
 
 Parsers today:
 
@@ -20,31 +22,55 @@ Parsers today:
 
 ## Stack
 
-- Go **1.26** (`go.mod`: module `jarvis-bot`). Only dependency: `github.com/joho/godotenv`.
+- Go **1.26** (`go.mod`: module `jarvis-bot`). Deps: `github.com/joho/godotenv`,
+  `github.com/jackc/pgx/v5` (Postgres pool), `github.com/pressly/goose/v3`
+  (migrations). sqlc v1.32.0 is a codegen tool only (`make sqlc`, via `go run`).
+- Postgres **17** (`postgres:17-alpine` in compose).
 - Standard library for everything else: `net/http` (Go 1.22+ pattern routing,
-  `r.PathValue`), `embed`, `log/slog`. No frameworks, no DB.
+  `r.PathValue`), `embed`, `log/slog`. No frameworks.
 - Tooling: `Makefile`, golangci-lint v2 (`.golangci.yml`), GitHub Actions CI
-  (`.github/workflows/ci.yml` runs `make vet test lint build`).
+  (`.github/workflows/ci.yml`: Postgres 17 service, `make vet test lint build`,
+  `make sqlc-check`).
 - Frontend: plain HTML/CSS/JS in `internal/webapp/static/`, embedded with
   `//go:embed`, uses the Telegram WebApp JS SDK. No build step.
 
 ## Layout
 
 ```
-cmd/jarvis/main.go       entrypoint only: load .env, config.FromEnv(), log.Setup(),
-                         bot.New(cfg), Run until SIGINT/SIGTERM
-Makefile                 build (bin/jarvis) | test | vet | lint | run | docker
+cmd/jarvis/main.go       entrypoint: load .env, then subcommand
+                           serve (default): config.FromEnv(), log.Setup(), db.Open,
+                             migrate up if MIGRATE_ON_START, bot.New(cfg), Run
+                             until SIGINT/SIGTERM, close pool
+                           migrate up|down|status: config.MigrateFromEnv() (DB +
+                             Log only, no token needed)
+Makefile                 build (bin/jarvis) | test | vet | lint | run | docker |
+                         sqlc | sqlc-check | db-up | migrate-status
+sqlc.yaml                sqlc config: queries/*.sql → internal/store/storedb
 .golangci.yml            govet, staticcheck, errcheck, ineffassign, unused, gofmt
 .github/workflows/ci.yml CI on push/PR
 run.sh                   local runner: build + cloudflared quick tunnel + bot
                          (fg | start | stop | restart | status | logs), state in .run/
 Dockerfile               multi-stage build → alpine image, state in /data
-docker-compose.yml       bot + cloudflared tunnel containers, ./data volume
+docker-compose.yml       postgres (healthcheck, pgdata volume, 127.0.0.1:5432) +
+                         bot (waits for healthy postgres) + cloudflared tunnel;
+                         ./data volume
 data/                    runtime state (subscribers.json, gr_searches.json), gitignored
 internal/
   platform/config/       the ONLY place env is read: Config{Telegram, Parsers,
-                         WebApp, GR, Nike, Log}, defaults, validation collecting
-                         all errors; Load(lookup) for tests, FromEnv() for main
+                         WebApp, GR, Nike, Log, DB}, defaults, validation collecting
+                         all errors; Load(lookup) for tests, FromEnv() for main,
+                         LoadMigrate/MigrateFromEnv, TestDatabaseURL()
+  platform/db/           pgx pool: Open (ping retry up to 30 s), SQL(pool) →
+                         *sql.DB for goose (closing it leaves the pool open)
+  store/
+    migrate.go           MigrateUp / MigrateDown / MigrateDownTo / Status (goose
+                         Provider API over the embedded FS)
+    migrations/          goose SQL files, embedded (0001_init.sql = full Phase 1
+                         schema + app_settings seed)
+    queries/             sqlc SQL (users, app_settings)
+    storedb/             sqlc-generated code — DO NOT EDIT, `make sqlc`
+    storetest/           test helper: fresh schema per test in TEST_DATABASE_URL,
+                         migrated, dropped on cleanup; skips if unset
   platform/log/          slog setup (LOG_FORMAT text|json, LOG_LEVEL); For(name)
                          = default logger with component attr
   bot/bot.go             composition root: takes *config.Config, builds tg client + registry,
@@ -101,14 +127,19 @@ internal/
 
 ```sh
 make vet test lint build   # what CI runs (= go vet/test ./..., golangci-lint run, go build ./cmd/jarvis)
-go test ./...          # tests in internal/gr, internal/webapp, internal/platform/*
-cp .env.example .env   # then fill TELEGRAM_BOT_TOKEN etc.
+go test ./...          # tests in internal/gr, webapp, platform/*, store (DB tests
+                       # run only with TEST_DATABASE_URL set, else skipped)
+make sqlc              # regenerate internal/store/storedb after editing queries/migrations
+go run ./cmd/jarvis migrate status   # also: up | down
+cp .env.example .env   # then fill TELEGRAM_BOT_TOKEN, POSTGRES_PASSWORD, DATABASE_URL
+make db-up             # Postgres only, from docker-compose.yml (needed by run.sh / go run)
 ./run.sh               # local: bot + tunnel, foreground (start/stop for background)
 docker compose up -d --build   # anywhere with Docker
 go run ./cmd/jarvis    # bare bot, no tunnel (Mini App only if WEBAPP_URL set)
 ```
 
-The bot needs `TELEGRAM_BOT_TOKEN` and at least one configured parser; a parser
+The bot needs `TELEGRAM_BOT_TOKEN`, `DATABASE_URL` (reachable Postgres) and at
+least one configured parser; a parser
 with missing/invalid config is skipped with a log warning. Mini App needs a
 public HTTPS URL — `run.sh` / compose provide one via cloudflared automatically.
 
@@ -121,6 +152,9 @@ instance against the same token while one is running (Telegram returns 409).
   subscriber), `SUBSCRIBERS_FILE`, `DISABLED_PARSERS` (comma-separated),
   `WEBAPP_URL`, `WEBAPP_TUNNEL_METRICS`, `WEBAPP_ADDR` (default `:8090`),
   `LOG_FORMAT` (`text`|`json`), `LOG_LEVEL` (`debug`|`info`|`warn`|`error`).
+- DB: `DATABASE_URL` (required), `DB_MAX_CONNS` (default 10), `MIGRATE_ON_START`
+  (default true), `POSTGRES_PASSWORD` / `POSTGRES_PORT` (compose only),
+  `TEST_DATABASE_URL` (DB tests).
 - Nike: `GROUP_KEY`, `STYLE_COLOR`, `TARGET_SIZES`, `MARKETPLACE`, `LANGUAGE`,
   `POLL_INTERVAL`, `NOTIFY_ON_START`.
 - GR: `GR_SEARCHES_FILE`, `ROUTE_TYPE`, `PASSENGERS`, `CHILD_PASSENGERS`,
@@ -156,6 +190,11 @@ entry in `.env.example` with a comment, and README if user-facing.
   that style). Stdlib-first; don't add dependencies without a reason.
 - Tests are table/fixture style against real captured responses in
   `testdata/`; add a fixture rather than hitting live APIs in tests.
+- DB: schema changes = a new `internal/store/migrations/NNNN_name.sql` (goose,
+  with Up and Down); never edit a merged one. SQL goes in
+  `internal/store/queries/*.sql`, then `make sqlc` and commit `storedb/` (CI
+  fails on a stale diff). DB tests use `storetest.New(t)`. Enums are
+  `text` + `CHECK`; ids `bigint generated always as identity`; times `timestamptz`.
 - Dates are `YYYY-MM-DD` strings (compared lexically), times `HH:MM`; GR uses
   Tbilisi local time. Direction tokens: `tb` = Tbilisi→Batumi, `bt` = Batumi→Tbilisi.
   Station codes: ticket-search `56014`/`57151`, schedules/core `98`/`309`.
@@ -175,6 +214,8 @@ and must be updated as tasks land.
 
 ## Known gaps / current state (as of 2026-12-25)
 
+- Postgres schema exists (0001) but the app doesn't use it yet; state is still
+  the JSON files. T03 adds repositories + JSON import.
 - No tests for `bot`, `nike`, `subs`, `tg`.
 - Nike is still configured process-wide via env (one product for all chats);
   roadmap is per-chat `/nike_watch` like GR.
