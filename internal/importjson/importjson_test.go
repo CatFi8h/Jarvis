@@ -17,8 +17,8 @@ func TestImport(t *testing.T) {
 	d := storetest.New(t)
 	ctx := context.Background()
 	opt := importjson.Options{
-		SubscribersFile: "testdata/subscribers.json",
-		SearchesFile:    "testdata/gr_searches.json",
+		SubscribersFile: "testdata/legacy_subscribers.json",
+		SearchesFile:    "testdata/legacy_gr_searches.json",
 		Today:           "2026-12-25",
 	}
 

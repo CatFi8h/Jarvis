@@ -1,0 +1,6 @@
+[
+  {"chat_id": "111", "parsers": {"gr": {"subscribed": true, "muted": false, "heartbeat_off": false}}},
+  {"chat_id": "222", "parsers": {"gr": {"subscribed": true, "muted": true, "heartbeat_off": true},
+                                 "nike": {"subscribed": true, "muted": false, "heartbeat_off": false}}},
+  {"chat_id": "333", "parsers": {"gr": {"subscribed": false, "muted": false, "heartbeat_off": false}}}
+]
