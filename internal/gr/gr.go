@@ -13,6 +13,7 @@ package gr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,7 +28,6 @@ import (
 
 	"jarvis-bot/internal/platform/config"
 	platformlog "jarvis-bot/internal/platform/log"
-	"jarvis-bot/internal/subs"
 	"jarvis-bot/internal/tg"
 )
 
@@ -519,28 +519,59 @@ const maxSearchesPerChat = 10
 type Watcher struct {
 	cfg    *Config
 	client *http.Client
-	reg    *subs.Registry
 	tg     *tg.Telegram
-	store  *store
+	store  Store
 
 	mu        sync.Mutex // guards checks/lastCheck and serializes checkAll
 	checks    int
 	lastCheck time.Time
 }
 
-// New builds the GR watcher from its config section, loading active searches
-// from the searches file.
-func New(cfg config.GR, reg *subs.Registry, t *tg.Telegram) (*Watcher, error) {
+// New builds the GR watcher from its config section; searches and chat
+// preferences live in st (Postgres in production, see DBStore).
+func New(cfg config.GR, st Store, t *tg.Telegram) (*Watcher, error) {
 	return &Watcher{
 		cfg:    &cfg,
 		client: &http.Client{Timeout: 30 * time.Second},
-		reg:    reg,
 		tg:     t,
-		store:  newStore(cfg.SearchesFile),
+		store:  st,
 	}, nil
 }
 
+// storeTimeout bounds one persistence call made from a command or poll.
+const storeTimeout = 10 * time.Second
+
+func opCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), storeTimeout)
+}
+
+// storageFailed logs a persistence error and returns the user-facing reply.
+func storageFailed(op string, err error) string {
+	logger().Error("storage error", "op", op, "err", err)
+	return "⚠️ Storage problem — please try again in a moment."
+}
+
+// saveResult persists a search's latest outcome when it changed.
+func (w *Watcher) saveResult(s *Search, lastResult string, available bool) {
+	if s.LastResult == lastResult && s.Available == available {
+		return
+	}
+	s.LastResult, s.Available = lastResult, available
+	ctx, cancel := opCtx()
+	defer cancel()
+	if err := w.store.SetResult(ctx, s.ID, lastResult, available); err != nil {
+		logger().Error("storage error", "op", "set result", "search_id", s.ID, "err", err)
+	}
+}
+
 func (w *Watcher) Name() string { return name }
+
+// Subscribe opts a chat in to GR (bootstrap via TELEGRAM_CHAT_ID).
+func (w *Watcher) Subscribe(chatID string) error {
+	ctx, cancel := opCtx()
+	defer cancel()
+	return w.store.Subscribe(ctx, chatID)
+}
 
 func logger() *slog.Logger { return platformlog.For(name) }
 
@@ -575,14 +606,16 @@ func (w *Watcher) evaluate(s Search, rides []ride, fetchErr error) searchResult 
 	res := searchResult{search: s}
 	if fetchErr != nil {
 		res.err = fetchErr
-		w.store.Update(s.ID, false, func(x *Search) { x.LastResult = "fetch error: " + fetchErr.Error() })
+		w.saveResult(&s, "fetch error: "+fetchErr.Error(), s.Available)
+		res.search = s
 		return res
 	}
 	r, ok := findRide(rides, &s)
 	if !ok {
 		res.notFound = true
 		res.diag = diagnose(rides, &s)
-		w.store.Update(s.ID, false, func(x *Search) { x.LastResult = res.diag; x.Available = false })
+		w.saveResult(&s, res.diag, false)
+		res.search = s
 		return res
 	}
 	total, lines := seatInfo(r)
@@ -592,14 +625,12 @@ func (w *Watcher) evaluate(s Search, rides []ride, fetchErr error) searchResult 
 		res.breakdown = "no classes on sale"
 	}
 	res.available = total > 0
-	w.store.Update(s.ID, false, func(x *Search) {
-		x.Available = res.available
-		if res.available {
-			x.LastResult = fmt.Sprintf("AVAILABLE — %d seats (%s)", total, res.breakdown)
-		} else {
-			x.LastResult = "no seats (sold out)"
-		}
-	})
+	last := "no seats (sold out)"
+	if res.available {
+		last = fmt.Sprintf("AVAILABLE — %d seats (%s)", total, res.breakdown)
+	}
+	w.saveResult(&s, last, res.available)
+	res.search = s
 	return res
 }
 
@@ -609,15 +640,36 @@ func (w *Watcher) checkAll(alert bool) []searchResult {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	ctx, cancel := opCtx()
+	defer cancel()
 	today := time.Now().Format("2006-01-02")
-	for _, s := range w.store.ExpireBefore(today) {
+	expired, err := w.store.ExpireBefore(ctx, today)
+	if err != nil {
+		logger().Error("storage error", "op", "expire", "err", err)
+	}
+	for _, s := range expired {
 		w.tg.SendTo(s.ChatID, fmt.Sprintf("🗓 Search #%d (%s %s %s) expired — its date has passed.",
 			s.ID, routeLabel(s.FromCode, s.ToCode), s.Date, s.targetShort()))
 	}
 
-	searches := w.store.Snapshot()
+	searches, err := w.store.ActiveSearches(ctx)
+	if err != nil {
+		logger().Error("storage error", "op", "list searches", "err", err)
+		return nil
+	}
 	if len(searches) == 0 {
 		return nil
+	}
+	// Chats that want seat alerts (subscribed, not muted), looked up once.
+	alertable := map[string]bool{}
+	if alert {
+		targets, err := w.store.Targets(ctx, true)
+		if err != nil {
+			logger().Error("storage error", "op", "alert targets", "err", err)
+		}
+		for _, c := range targets {
+			alertable[c] = true
+		}
 	}
 
 	w.checks++
@@ -645,7 +697,7 @@ func (w *Watcher) checkAll(alert bool) []searchResult {
 		res := w.evaluate(s, f.rides, f.err)
 		results = append(results, res)
 		w.logResult(res)
-		if alert {
+		if alert && alertable[s.ChatID] {
 			w.maybeAlert(res)
 		}
 	}
@@ -667,32 +719,38 @@ func (w *Watcher) logResult(res searchResult) {
 }
 
 // maybeAlert notifies the search's chat: free seats (throttled by AlertRepeat)
-// or a one-time "train not found" warning. Respects the chat's mute setting.
+// or a one-time "train not found" warning. The caller has already checked the
+// chat's mute setting.
 func (w *Watcher) maybeAlert(res searchResult) {
 	s := res.search
-	p := w.reg.Get(s.ChatID, name)
-	if !p.Subscribed || p.Muted {
-		return
+	ctx, cancel := opCtx()
+	defer cancel()
+	setWarned := func(v bool) {
+		if err := w.store.SetWarned(ctx, s.ID, v); err != nil {
+			logger().Error("storage error", "op", "set warned", "search_id", s.ID, "err", err)
+		}
 	}
 	switch {
 	case res.err != nil:
 		// transient; don't spam
 	case res.notFound:
 		if !s.Warned {
-			w.store.Update(s.ID, true, func(x *Search) { x.Warned = true })
+			setWarned(true)
 			w.tg.SendTo(s.ChatID, fmt.Sprintf("⚠️ Search #%d: %s", s.ID, res.diag))
 		}
 	case res.available:
 		if s.Warned {
-			w.store.Update(s.ID, true, func(x *Search) { x.Warned = false })
+			setWarned(false)
 		}
 		if time.Since(s.LastAlert) > w.cfg.AlertRepeat {
-			w.store.Update(s.ID, true, func(x *Search) { x.LastAlert = time.Now() })
+			if err := w.store.SetLastAlert(ctx, s.ID, time.Now()); err != nil {
+				logger().Error("storage error", "op", "set last alert", "search_id", s.ID, "err", err)
+			}
 			w.tg.SendTo(s.ChatID, w.alertText(res))
 		}
 	default:
 		if s.Warned {
-			w.store.Update(s.ID, true, func(x *Search) { x.Warned = false })
+			setWarned(false)
 		}
 	}
 }
@@ -740,7 +798,13 @@ func (s *Search) targetShort() string {
 
 // Run is the independent poll loop plus optional heartbeat.
 func (w *Watcher) Run(ctx context.Context) {
-	logger().Info("multi-search watcher started", "active_searches", len(w.store.Snapshot()), "interval", w.cfg.Interval.String())
+	sctx, scancel := opCtx()
+	active, err := w.store.ActiveSearches(sctx)
+	scancel()
+	if err != nil {
+		logger().Error("storage error", "op", "list searches", "err", err)
+	}
+	logger().Info("multi-search watcher started", "active_searches", len(active), "interval", w.cfg.Interval.String())
 
 	if w.cfg.HeartbeatEver > 0 {
 		go func() {
@@ -764,7 +828,13 @@ func (w *Watcher) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			logger().Info("shutting down")
-			w.tg.Broadcast(w.reg.Targets(name, true), "👋 GR watcher stopped.")
+			sctx, cancel := opCtx() // ctx is already cancelled
+			targets, err := w.store.Targets(sctx, true)
+			cancel()
+			if err != nil {
+				logger().Error("storage error", "op", "alert targets", "err", err)
+			}
+			w.tg.Broadcast(targets, "👋 GR watcher stopped.")
 			return
 		case <-ticker.C:
 			w.checkAll(true)
@@ -777,8 +847,19 @@ func (w *Watcher) heartbeat() {
 	w.mu.Lock()
 	n, last := w.checks, w.lastCheck
 	w.mu.Unlock()
-	for _, chatID := range w.reg.Targets(name, false) {
-		list := w.store.ForChat(chatID)
+	ctx, cancel := opCtx()
+	defer cancel()
+	targets, err := w.store.Targets(ctx, false)
+	if err != nil {
+		logger().Error("storage error", "op", "heartbeat targets", "err", err)
+		return
+	}
+	for _, chatID := range targets {
+		list, err := w.store.ChatSearches(ctx, chatID)
+		if err != nil {
+			logger().Error("storage error", "op", "chat searches", "err", err)
+			continue
+		}
 		if len(list) == 0 {
 			continue
 		}
@@ -852,22 +933,31 @@ func parseTarget(toks []string) (depTime, trainNum string, err error) {
 
 // Handle processes /gr_<action> commands for one chat.
 func (w *Watcher) Handle(chatID, action, args string) string {
+	// pref runs a preference change and returns reply, or the storage error.
+	pref := func(op string, fn func(context.Context) error, reply string) string {
+		ctx, cancel := opCtx()
+		defer cancel()
+		if err := fn(ctx); err != nil {
+			return storageFailed(op, err)
+		}
+		return reply
+	}
 	switch action {
 	case "start":
-		w.reg.Subscribe(chatID, name)
-		return "🚆 Subscribed to GR (Georgian Railway) alerts.\n\n" + usage
+		return pref("subscribe", func(ctx context.Context) error { return w.store.Subscribe(ctx, chatID) },
+			"🚆 Subscribed to GR (Georgian Railway) alerts.\n\n"+usage)
 	case "stop":
-		w.reg.Mute(chatID, name, true)
-		return "🔕 GR seat alerts paused for this chat (searches keep running). /gr_continue to resume."
+		return pref("mute", func(ctx context.Context) error { return w.store.SetMuted(ctx, chatID, true) },
+			"🔕 GR seat alerts paused for this chat (searches keep running). /gr_continue to resume.")
 	case "continue":
-		w.reg.Mute(chatID, name, false)
-		return "🔔 GR seat alerts resumed."
+		return pref("unmute", func(ctx context.Context) error { return w.store.SetMuted(ctx, chatID, false) },
+			"🔔 GR seat alerts resumed.")
 	case "heartbeat_off":
-		w.reg.SetHeartbeat(chatID, name, true)
-		return "⏱🚫 GR heartbeat off for this chat. (/gr_heartbeat_on to re-enable)"
+		return pref("heartbeat off", func(ctx context.Context) error { return w.store.SetHeartbeatOff(ctx, chatID, true) },
+			"⏱🚫 GR heartbeat off for this chat. (/gr_heartbeat_on to re-enable)")
 	case "heartbeat_on":
-		w.reg.SetHeartbeat(chatID, name, false)
-		return "⏱ GR heartbeat on for this chat."
+		return pref("heartbeat on", func(ctx context.Context) error { return w.store.SetHeartbeatOff(ctx, chatID, false) },
+			"⏱ GR heartbeat on for this chat.")
 	case "trains":
 		return w.handleTrains(chatID, args)
 	case "search", "add":
@@ -968,25 +1058,15 @@ func (w *Watcher) handleSearch(chatID, args string) string {
 		return "⚠️ " + err.Error()
 	}
 
-	// Refuse duplicates of an identical live search for this chat.
-	for _, ex := range w.store.ForChat(chatID) {
-		if ex.FromCode == from && ex.Date == date && ex.DepTime == depTime && ex.TrainNum == trainNum {
-			return fmt.Sprintf("You already watch this train — search #%d.", ex.ID)
-		}
-	}
-	if w.store.CountForChat(chatID) >= maxSearchesPerChat {
+	s, dup, err := w.addSearch(chatID, from, to, date, depTime, trainNum)
+	switch {
+	case errors.Is(err, errLimit):
 		return fmt.Sprintf("⚠️ Limit of %d active searches per chat reached. /gr_cancel one first.", maxSearchesPerChat)
+	case err != nil:
+		return storageFailed("add search", err)
+	case dup:
+		return fmt.Sprintf("You already watch this train — search #%d.", s.ID)
 	}
-
-	w.reg.Subscribe(chatID, name)
-	s := w.store.Add(Search{
-		ChatID:   chatID,
-		FromCode: from,
-		ToCode:   to,
-		Date:     date,
-		DepTime:  depTime,
-		TrainNum: trainNum,
-	})
 
 	// Immediate first check so the user sees the current state.
 	rides, ferr := w.fetchRides(from, to, date)
@@ -996,7 +1076,12 @@ func (w *Watcher) handleSearch(chatID, args string) string {
 }
 
 func (w *Watcher) handleList(chatID string) string {
-	list := w.store.ForChat(chatID)
+	ctx, cancel := opCtx()
+	defer cancel()
+	list, err := w.store.ChatSearches(ctx, chatID)
+	if err != nil {
+		return storageFailed("list searches", err)
+	}
 	if len(list) == 0 {
 		return "No active searches. Start one:\n\n" + usage
 	}
@@ -1019,18 +1104,26 @@ func (w *Watcher) handleCancel(chatID, args string) string {
 	if arg == "" {
 		return "⚠️ Usage: /gr_cancel <id|all> — see ids in /gr_list"
 	}
+	ctx, cancel := opCtx()
+	defer cancel()
 	if arg == "all" {
-		n := w.store.RemoveAll(chatID)
+		n, err := w.store.CancelAllSearches(ctx, chatID)
+		if err != nil {
+			return storageFailed("cancel all", err)
+		}
 		if n == 0 {
 			return "No active searches to cancel."
 		}
 		return fmt.Sprintf("🗑 Cancelled %d search(es).", n)
 	}
-	id, err := strconv.Atoi(strings.TrimPrefix(arg, "#"))
+	id, err := strconv.ParseInt(strings.TrimPrefix(arg, "#"), 10, 64)
 	if err != nil {
 		return "⚠️ Bad id — use a number from /gr_list, or 'all'."
 	}
-	s, ok := w.store.Remove(chatID, id)
+	s, ok, err := w.store.CancelSearch(ctx, chatID, id)
+	if err != nil {
+		return storageFailed("cancel", err)
+	}
 	if !ok {
 		return fmt.Sprintf("Search #%d not found among your searches. /gr_list to see them.", id)
 	}
@@ -1039,13 +1132,19 @@ func (w *Watcher) handleCancel(chatID, args string) string {
 
 // handleCheck polls now: one search by id, or all of this chat's searches.
 func (w *Watcher) handleCheck(chatID, args string) string {
+	ctx, cancel := opCtx()
+	defer cancel()
+	list, err := w.store.ChatSearches(ctx, chatID)
+	if err != nil {
+		return storageFailed("list searches", err)
+	}
 	arg := strings.TrimSpace(args)
 	if arg != "" {
-		id, err := strconv.Atoi(strings.TrimPrefix(arg, "#"))
+		id, err := strconv.ParseInt(strings.TrimPrefix(arg, "#"), 10, 64)
 		if err != nil {
 			return "⚠️ Bad id — use a number from /gr_list."
 		}
-		for _, s := range w.store.ForChat(chatID) {
+		for _, s := range list {
 			if s.ID == id {
 				rides, ferr := w.fetchRides(s.FromCode, s.ToCode, s.Date)
 				return "Checked now:\n" + w.statusFor(w.evaluate(s, rides, ferr))
@@ -1054,7 +1153,6 @@ func (w *Watcher) handleCheck(chatID, args string) string {
 		return fmt.Sprintf("Search #%d not found among your searches.", id)
 	}
 
-	list := w.store.ForChat(chatID)
 	if len(list) == 0 {
 		return "No active searches to check. Start one:\n\n" + usage
 	}
@@ -1079,8 +1177,16 @@ func (w *Watcher) StatusLine(chatID string) string {
 	if !last.IsZero() {
 		when = last.Format("15:04:05") + fmt.Sprintf(" (%s ago)", time.Since(last).Round(time.Second))
 	}
-	p := w.reg.Get(chatID, name)
-	list := w.store.ForChat(chatID)
+	ctx, cancel := opCtx()
+	defer cancel()
+	p, err := w.store.Prefs(ctx, chatID)
+	if err != nil {
+		return storageFailed("prefs", err)
+	}
+	list, err := w.store.ChatSearches(ctx, chatID)
+	if err != nil {
+		return storageFailed("list searches", err)
+	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "🚆 GR — %d active search(es), poll every %s\nChecks: %d\nLast: %s\n",
 		len(list), w.cfg.Interval, n, when)
@@ -1102,4 +1208,40 @@ func onoff(on bool) string {
 		return "on"
 	}
 	return "off"
+}
+
+// errLimit means the chat already runs maxSearchesPerChat searches.
+var errLimit = errors.New("search limit reached")
+
+// addSearch creates a search for the chat unless an identical one is active
+// (then it returns that one with dup=true) or the chat is at its limit
+// (errLimit). Creating a search also subscribes the chat and unmutes alerts,
+// as /gr_start does.
+func (w *Watcher) addSearch(chatID, from, to, date, depTime, trainNum string) (s Search, dup bool, err error) {
+	ctx, cancel := opCtx()
+	defer cancel()
+	existing, err := w.store.ChatSearches(ctx, chatID)
+	if err != nil {
+		return Search{}, false, err
+	}
+	for _, ex := range existing {
+		if ex.FromCode == from && ex.Date == date && ex.DepTime == depTime && ex.TrainNum == trainNum {
+			return ex, true, nil
+		}
+	}
+	if len(existing) >= maxSearchesPerChat {
+		return Search{}, false, errLimit
+	}
+	if err := w.store.Subscribe(ctx, chatID); err != nil {
+		return Search{}, false, err
+	}
+	s, err = w.store.AddSearch(ctx, Search{
+		ChatID:   chatID,
+		FromCode: from,
+		ToCode:   to,
+		Date:     date,
+		DepTime:  depTime,
+		TrainNum: trainNum,
+	})
+	return s, false, err
 }

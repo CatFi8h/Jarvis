@@ -50,7 +50,6 @@ type Config struct {
 type Telegram struct {
 	Token           string // TELEGRAM_BOT_TOKEN, required
 	BootstrapChatID string // TELEGRAM_CHAT_ID, optional legacy subscriber
-	SubscribersFile string // SUBSCRIBERS_FILE
 }
 
 // Parsers controls which parsers run.
@@ -78,8 +77,6 @@ type GR struct {
 	APIEndpoint      string
 	ScheduleEndpoint string
 	RouteType        int
-
-	SearchesFile string
 
 	CurlFile   string
 	APIURL     string
@@ -142,7 +139,6 @@ func Load(lookup LookupFunc) (*Config, error) {
 	c.Telegram = Telegram{
 		Token:           l.str("TELEGRAM_BOT_TOKEN", ""),
 		BootstrapChatID: l.str("TELEGRAM_CHAT_ID", ""),
-		SubscribersFile: l.str("SUBSCRIBERS_FILE", "subscribers.json"),
 	}
 	if c.Telegram.Token == "" {
 		l.fail("TELEGRAM_BOT_TOKEN is required")
@@ -218,7 +214,6 @@ func (l *loader) grSection(validate bool) GR {
 		Disabled:         v.strSet("DISABLED_PASSENGERS", "0"),
 		APIEndpoint:      v.strSet("API_ENDPOINT", DefaultGREndpoint),
 		ScheduleEndpoint: v.strSet("SCHEDULE_ENDPOINT", DefaultGRScheduleEndpoint),
-		SearchesFile:     v.strSet("GR_SEARCHES_FILE", "gr_searches.json"),
 		CurlFile:         v.strSet("API_CURL_FILE", "request.curl"),
 		APIURL:           v.strSet("API_URL", ""),
 		APIMethod:        v.strSet("API_METHOD", ""),

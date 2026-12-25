@@ -30,14 +30,14 @@ func TestDefaults(t *testing.T) {
 	c := mustLoad(t, map[string]string{"TELEGRAM_BOT_TOKEN": "tok", "DATABASE_URL": "postgres://x"})
 
 	want := &Config{
-		Telegram: Telegram{Token: "tok", SubscribersFile: "subscribers.json"},
+		Telegram: Telegram{Token: "tok"},
 		Parsers:  Parsers{Disabled: map[string]bool{}},
 		WebApp:   WebApp{Addr: ":8090"},
 		GR: GR{
 			Passengers: "1", Child: "0", Disabled: "0",
 			Interval: 5 * time.Minute, AlertRepeat: 30 * time.Minute, HeartbeatEver: 0,
 			APIEndpoint: DefaultGREndpoint, ScheduleEndpoint: DefaultGRScheduleEndpoint,
-			SearchesFile: "gr_searches.json", CurlFile: "request.curl",
+			CurlFile:   "request.curl",
 			APIHeaders: map[string]string{},
 		},
 		Nike: Nike{Marketplace: "US", Language: "en", Interval: 10 * time.Minute, NotifyOnStart: true},
@@ -56,7 +56,6 @@ func TestOverrides(t *testing.T) {
 		"DB_MAX_CONNS":          "4",
 		"MIGRATE_ON_START":      "false",
 		"TELEGRAM_CHAT_ID":      "42",
-		"SUBSCRIBERS_FILE":      "/data/s.json",
 		"DISABLED_PARSERS":      " Nike , ,gr",
 		"WEBAPP_URL":            "https://x.example",
 		"WEBAPP_TUNNEL_METRICS": "http://127.0.0.1:20241",
@@ -81,7 +80,6 @@ func TestOverrides(t *testing.T) {
 		got, want any
 	}{
 		{"chat id", c.Telegram.BootstrapChatID, "42"},
-		{"subs file", c.Telegram.SubscribersFile, "/data/s.json"},
 		{"disabled", c.Parsers.Disabled, map[string]bool{"nike": true, "gr": true}},
 		{"webapp url", c.WebApp.URL, "https://x.example"},
 		{"tunnel", c.WebApp.TunnelMetrics, "http://127.0.0.1:20241"},

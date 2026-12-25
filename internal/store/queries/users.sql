@@ -17,3 +17,42 @@ SELECT * FROM users WHERE telegram_id = @telegram_id;
 
 -- name: SetUserLang :exec
 UPDATE users SET lang = @lang WHERE id = @id;
+
+-- name: EnsureUser :one
+-- Returns the user for a Telegram id, creating a bare row if it's new (e.g. a
+-- Mini App user who never sent a command). Never overwrites profile fields.
+INSERT INTO users (telegram_id)
+VALUES (@telegram_id)
+ON CONFLICT (telegram_id) DO UPDATE SET telegram_id = EXCLUDED.telegram_id
+RETURNING *;
+
+-- name: TouchLastSeen :exec
+UPDATE users SET last_seen_at = now() WHERE id = @id;
+
+-- name: MarkBlockedBot :exec
+UPDATE users SET blocked_bot_at = now() WHERE id = @id;
+
+-- name: SetGRSubscribed :exec
+-- Opt in to GR and unmute (what /gr_start and creating a search did).
+UPDATE users SET gr_subscribed = true, gr_muted = false WHERE id = @id;
+
+-- name: SetGRMuted :exec
+UPDATE users SET gr_muted = @muted WHERE id = @id;
+
+-- name: SetGRHeartbeatOff :exec
+UPDATE users SET gr_heartbeat_off = @heartbeat_off WHERE id = @id;
+
+-- name: ListGRTargets :many
+-- Telegram ids that should receive a GR broadcast: subscribed and, for alerts,
+-- not muted; for heartbeats, not silenced.
+SELECT telegram_id FROM users
+WHERE gr_subscribed
+  AND CASE WHEN @want_alert::boolean THEN NOT gr_muted ELSE NOT gr_heartbeat_off END
+ORDER BY telegram_id;
+
+-- name: ImportUser :one
+-- Legacy JSON import: insert only if the Telegram id is new (no row = skipped).
+INSERT INTO users (telegram_id, gr_subscribed, gr_muted, gr_heartbeat_off)
+VALUES (@telegram_id, @gr_subscribed, @gr_muted, @gr_heartbeat_off)
+ON CONFLICT (telegram_id) DO NOTHING
+RETURNING *;

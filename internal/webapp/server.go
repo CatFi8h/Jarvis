@@ -8,6 +8,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -106,7 +107,12 @@ func (s *Server) handleTrains(w http.ResponseWriter, r *http.Request, chatID str
 }
 
 func (s *Server) handleSearchList(w http.ResponseWriter, r *http.Request, chatID string) {
-	jsonOK(w, map[string]any{"searches": s.gr.SearchList(chatID)})
+	list, err := s.gr.SearchList(chatID)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	jsonOK(w, map[string]any{"searches": list})
 }
 
 func (s *Server) handleSearchCreate(w http.ResponseWriter, r *http.Request, chatID string) {
@@ -129,30 +135,38 @@ func (s *Server) handleSearchCreate(w http.ResponseWriter, r *http.Request, chat
 }
 
 func (s *Server) handleSearchDelete(w http.ResponseWriter, r *http.Request, chatID string) {
-	id, err := strconv.Atoi(r.PathValue("id"))
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		jsonError(w, http.StatusBadRequest, "bad id")
 		return
 	}
 	if err := s.gr.DeleteSearch(chatID, id); err != nil {
-		jsonError(w, http.StatusNotFound, err.Error())
+		jsonError(w, notFoundOr500(err), err.Error())
 		return
 	}
 	jsonOK(w, map[string]any{"deleted": id})
 }
 
 func (s *Server) handleSearchCheck(w http.ResponseWriter, r *http.Request, chatID string) {
-	id, err := strconv.Atoi(r.PathValue("id"))
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		jsonError(w, http.StatusBadRequest, "bad id")
 		return
 	}
 	sv, err := s.gr.CheckSearch(chatID, id)
 	if err != nil {
-		jsonError(w, http.StatusNotFound, err.Error())
+		jsonError(w, notFoundOr500(err), err.Error())
 		return
 	}
 	jsonOK(w, sv)
+}
+
+// notFoundOr500 maps "not one of your searches" to 404, anything else to 500.
+func notFoundOr500(err error) int {
+	if errors.Is(err, gr.ErrSearchNotFound) {
+		return http.StatusNotFound
+	}
+	return http.StatusInternalServerError
 }
 
 func jsonOK(w http.ResponseWriter, v any) {

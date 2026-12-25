@@ -35,7 +35,6 @@ import (
 
 	cfgpkg "jarvis-bot/internal/platform/config"
 	platformlog "jarvis-bot/internal/platform/log"
-	"jarvis-bot/internal/subs"
 	"jarvis-bot/internal/tg"
 )
 
@@ -129,7 +128,7 @@ func parseSizes(body []byte, styleColor string) ([]sizeStatus, error) {
 type Monitor struct {
 	cfg    config
 	client *http.Client
-	reg    *subs.Registry
+	store  Store
 	tg     *tg.Telegram
 
 	mu       sync.Mutex            // guards prev, failures, warned, stats
@@ -145,19 +144,26 @@ type Monitor struct {
 // New builds the Nike monitor, loading its config from the environment. It
 // returns nil (with error) if required config is missing, so the bot can skip
 // this parser and still run others.
-func New(cfg cfgpkg.Nike, reg *subs.Registry, t *tg.Telegram) (*Monitor, error) {
+func New(cfg cfgpkg.Nike, st Store, t *tg.Telegram) (*Monitor, error) {
 	if err := validate(cfg); err != nil {
 		return nil, err
 	}
 	return &Monitor{
 		cfg:    cfg,
 		client: &http.Client{Timeout: 30 * time.Second},
-		reg:    reg,
+		store:  st,
 		tg:     t,
 	}, nil
 }
 
 func (m *Monitor) Name() string { return name }
+
+// Subscribe opts a chat in to Nike (bootstrap via TELEGRAM_CHAT_ID).
+func (m *Monitor) Subscribe(chatID string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	defer cancel()
+	return m.store.Subscribe(ctx, chatID)
+}
 
 func (m *Monitor) fetch(ctx context.Context) ([]sizeStatus, error) {
 	u := fmt.Sprintf("%s/marketplace/%s/language/%s/consumerChannelId/%s/groupKey/%s",
@@ -195,8 +201,19 @@ func (m *Monitor) watched(size string) bool {
 
 // broadcast sends an alert to every chat subscribed to nike (respecting mutes).
 func (m *Monitor) broadcast(text string) {
-	m.tg.Broadcast(m.reg.Targets(name, true), text)
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	targets, err := m.store.Targets(ctx)
+	cancel()
+	if err != nil {
+		logger().Error("storage error", "op", "targets", "err", err)
+		return
+	}
+	m.tg.Broadcast(targets, text)
 }
+
+const storeTimeout = 10 * time.Second
+
+const storageErrReply = "⚠️ Storage problem — please try again in a moment."
 
 // poll performs one diffing check (from the Run loop) and alerts on restocks.
 func (m *Monitor) poll(ctx context.Context) {
@@ -301,16 +318,24 @@ func logger() *slog.Logger { return platformlog.For(name) }
 func (m *Monitor) Handle(chatID, action, args string) string {
 	switch action {
 	case "start":
-		m.reg.Subscribe(chatID, name)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if err := m.store.Subscribe(ctx, chatID); err != nil {
+			logger().Error("storage error", "op", "subscribe", "err", err)
+			return storageErrReply
+		}
 		return fmt.Sprintf("👟 Subscribed to Nike. Watching %s (sizes: %s) every %s.\nCurrent stock:\n%s",
 			m.cfg.StyleColor, m.targetsLabel(), m.cfg.Interval, m.snapshot(ctx))
-	case "stop":
-		m.reg.Mute(chatID, name, true)
-		return "🔕 Nike alerts paused for this chat. Send /nike_continue to resume."
-	case "continue":
-		m.reg.Mute(chatID, name, false)
+	case "stop", "continue":
+		ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+		defer cancel()
+		if err := m.store.SetMuted(ctx, chatID, action == "stop"); err != nil {
+			logger().Error("storage error", "op", "mute", "err", err)
+			return storageErrReply
+		}
+		if action == "stop" {
+			return "🔕 Nike alerts paused for this chat. Send /nike_continue to resume."
+		}
 		return "🔔 Nike alerts resumed."
 	case "status":
 		return m.StatusLine(chatID)
@@ -335,7 +360,12 @@ func (m *Monitor) StatusLine(chatID string) string {
 	if res == "" {
 		res = "—"
 	}
-	p := m.reg.Get(chatID, name)
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	defer cancel()
+	p, err := m.store.Prefs(ctx, chatID)
+	if err != nil {
+		logger().Error("storage error", "op", "prefs", "err", err)
+	}
 	return fmt.Sprintf("👟 Nike — %s (sizes: %s)\nChecks: %d\nLast: %s\nStock: %s\nYour subscription: %s | alerts: %s",
 		m.cfg.StyleColor, m.targetsLabel(), checks, when, res,
 		onoff(p.Subscribed), onoff(p.Subscribed && !p.Muted))

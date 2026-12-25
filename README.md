@@ -1,9 +1,9 @@
 # jarvis-bot
 
 One Telegram bot, several independent parsers. Each parser runs its own poll
-loop and its own set of chat commands; a shared, persisted subscriber registry
-lets every chat opt in to whichever parsers it wants and receive only that
-parser's messages.
+loop and its own set of chat commands; every chat opts in to whichever parsers
+it wants and receives only that parser's messages. All state (chats, searches,
+settings) lives in Postgres.
 
 ## Parsers
 
@@ -11,8 +11,7 @@ parser's messages.
   target size restocks.
 - **gr** — polls gr.com.ge for free seats on Tbilisi↔Batumi trains. Each chat
   creates its own searches from Telegram (direction + date + departure time
-  and/or train number) and can run several at once; searches persist to
-  `GR_SEARCHES_FILE` (`gr_searches.json`).
+  and/or train number) and can run several at once; searches survive restarts.
 
 ## Telegram Mini App
 
@@ -52,7 +51,7 @@ internal/
   store/               # goose migrations (embedded), sqlc queries + generated code, test helper
   bot/                 # parser wiring, command dispatch, tunnel URL discovery
   tg/                  # Telegram Bot API client (send + long-poll + web_app buttons)
-  subs/                # per-chat, per-parser subscriber registry (JSON-persisted)
+  importjson/          # one-time import of the old subscribers.json / gr_searches.json
   parser/              # Parser interface (Name/Run/Handle/StatusLine)
   nike/                # Nike parser
   gr/                  # GR ticket parser (+ api.go: structured API for the Mini App)
@@ -63,9 +62,21 @@ internal/
 
 First time: `cp .env.example .env` and fill in `TELEGRAM_BOT_TOKEN`,
 `POSTGRES_PASSWORD` and `DATABASE_URL` (same password), plus each parser's
-config. State lives in `data/` (`subscribers.json`, `gr_searches.json`); Postgres
-is connected and migrated on start (`MIGRATE_ON_START=true`) but not used for
-state yet.
+config. State lives in Postgres, which is migrated on start
+(`MIGRATE_ON_START=true`).
+
+### Upgrading from the JSON files
+
+Before Postgres the bot kept state in `data/subscribers.json` and
+`data/gr_searches.json`. Import them once (safe to re-run; existing rows are
+skipped; searches whose date has passed are dropped; search ids get renumbered):
+
+```sh
+go run ./cmd/jarvis import-json --dry-run      # see what would happen
+go run ./cmd/jarvis import-json                # defaults: data/subscribers.json, data/gr_searches.json
+# in Docker (./data is mounted at /data):
+docker compose run --rm bot import-json --subscribers /data/subscribers.json --searches /data/gr_searches.json
+```
 
 ### Postgres
 
@@ -129,7 +140,8 @@ docker compose logs -f bot     # watch logs
 docker compose down            # stop
 ```
 
-To move to a server: copy the repo, `.env` and `data/`, then `docker compose up -d --build`.
+To move to a server: copy the repo and `.env`, `pg_dump` the database and
+restore it there, then `docker compose up -d --build`.
 Postgres data lives in the `jarvis_pgdata` Docker volume (`docker compose down -v` deletes it).
 
 Only one copy of the bot may run per token (Telegram allows a single
@@ -163,8 +175,8 @@ even though it's configured, list it in `DISABLED_PARSERS` (e.g.
   - `/gr_check [id]` — poll now
   - `/gr_heartbeat_off`, `/gr_heartbeat_on`
 
-Subscriptions and per-chat flags persist to `SUBSCRIBERS_FILE`
-(`subscribers.json`) and survive restarts.
+Subscriptions, per-chat flags and searches are stored in Postgres and survive
+restarts.
 
 ## Roadmap
 

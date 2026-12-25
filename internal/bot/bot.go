@@ -10,7 +10,9 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,7 +21,7 @@ import (
 	"jarvis-bot/internal/parser"
 	"jarvis-bot/internal/platform/config"
 	platformlog "jarvis-bot/internal/platform/log"
-	"jarvis-bot/internal/subs"
+	"jarvis-bot/internal/store"
 	"jarvis-bot/internal/tg"
 	"jarvis-bot/internal/webapp"
 )
@@ -28,7 +30,7 @@ import (
 // routes incoming commands to the addressed parser.
 type Bot struct {
 	tg      *tg.Telegram
-	reg     *subs.Registry
+	users   UserStore
 	parsers map[string]parser.Parser
 	help    string // precomputed help/usage text
 
@@ -37,14 +39,27 @@ type Bot struct {
 	tunnelMetrics string         // cloudflared metrics URL to discover webURL from, if any
 }
 
-// New is the composition root: it takes the loaded config, builds the shared
-// dependencies, registers every parser whose config is usable (skipping the
-// rest), and returns a ready-to-run Bot. It errors if no parser is configured.
-func New(cfg *config.Config) (*Bot, error) {
+// UserStore records who talks to the bot (users rows).
+type UserStore interface {
+	UpsertFromTelegram(ctx context.Context, tgID int64, username, firstName, lang string) (store.User, error)
+}
+
+// subscriber is implemented by parsers that can opt a chat in without a
+// command (TELEGRAM_CHAT_ID bootstrap).
+type subscriber interface {
+	Subscribe(chatID string) error
+}
+
+// New is the composition root: it takes the loaded config and the database,
+// builds the shared dependencies, registers every parser whose config is usable
+// (skipping the rest), and returns a ready-to-run Bot. It errors if no parser is
+// configured.
+func New(cfg *config.Config, db store.DBTX) (*Bot, error) {
 	log := logger()
 	token := cfg.Telegram.Token
 
-	reg := subs.New(cfg.Telegram.SubscribersFile)
+	users := store.NewUsers(db)
+	watches := store.NewWatches(db)
 	tgc := &tg.Telegram{Token: token, HTTP: &http.Client{Timeout: 20 * time.Second}}
 
 	// Register parsers. A parser whose config is missing/invalid is skipped with
@@ -55,7 +70,7 @@ func New(cfg *config.Config) (*Bot, error) {
 	parsers := map[string]parser.Parser{}
 	if disabled["nike"] {
 		log.Info("nike parser disabled via DISABLED_PARSERS")
-	} else if p, err := nike.New(cfg.Nike, reg, tgc); err != nil {
+	} else if p, err := nike.New(cfg.Nike, nike.NewDBStore(cfg.Nike, users, watches), tgc); err != nil {
 		log.Warn("nike parser disabled", "err", err)
 	} else {
 		parsers[p.Name()] = p
@@ -63,7 +78,7 @@ func New(cfg *config.Config) (*Bot, error) {
 	var grw *gr.Watcher
 	if disabled["gr"] {
 		log.Info("gr parser disabled via DISABLED_PARSERS")
-	} else if p, err := gr.New(cfg.GR, reg, tgc); err != nil {
+	} else if p, err := gr.New(cfg.GR, gr.NewDBStore(users, watches), tgc); err != nil {
 		log.Warn("gr parser disabled", "err", err)
 	} else {
 		parsers[p.Name()] = p
@@ -75,12 +90,16 @@ func New(cfg *config.Config) (*Bot, error) {
 
 	// Optional bootstrap subscriber from .env (legacy single-chat setups).
 	if chat := cfg.Telegram.BootstrapChatID; chat != "" {
-		for n := range parsers {
-			reg.Subscribe(chat, n)
+		for n, p := range parsers {
+			if s, ok := p.(subscriber); ok {
+				if err := s.Subscribe(chat); err != nil {
+					log.Warn("bootstrap subscribe failed", "parser", n, "err", err)
+				}
+			}
 		}
 	}
 
-	b := &Bot{tg: tgc, reg: reg, parsers: parsers}
+	b := &Bot{tg: tgc, users: users, parsers: parsers}
 	b.webURL.Store("")
 
 	// Optional Telegram Mini App: needs a public HTTPS URL that fronts the local
@@ -109,9 +128,25 @@ func logger() *slog.Logger { return platformlog.For("bot") }
 // Run starts each parser's independent poll loop and then blocks on the single
 // Telegram command listener until ctx is cancelled.
 func (b *Bot) Run(ctx context.Context) {
+	var wg sync.WaitGroup
 	for _, p := range b.parsers {
-		go b.runSafe(ctx, p)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b.runSafe(ctx, p)
+		}()
 	}
+	// After the listener stops, give parsers a moment to finish their shutdown
+	// work (e.g. the "watcher stopped" notice) while the database is still open.
+	defer func() {
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(parserStopWait):
+			logger().Warn("parsers still stopping, exiting anyway")
+		}
+	}()
 	if b.web != nil {
 		go b.web.Run(ctx)
 		if b.tunnelMetrics != "" {
@@ -135,10 +170,16 @@ func (b *Bot) runSafe(ctx context.Context, p parser.Parser) {
 	p.Run(ctx)
 }
 
-// dispatch routes an incoming command to a global handler or the addressed
-// parser. Namespaced commands are "/<parser>_<action> <args>".
-func (b *Bot) dispatch(chatID, cmd, args string) {
-	cmd = strings.TrimPrefix(cmd, "/")
+// parserStopWait bounds how long Run waits for parsers after ctx ends (the
+// whole shutdown must stay under 10 s).
+const parserStopWait = 5 * time.Second
+
+// dispatch records the sender and routes an incoming command to a global
+// handler or the addressed parser. Namespaced commands are
+// "/<parser>_<action> <args>".
+func (b *Bot) dispatch(m tg.Message) {
+	b.recordUser(m)
+	chatID, cmd, args := m.ChatID, strings.TrimPrefix(m.Cmd, "/"), m.Args
 	switch cmd {
 	case "start", "help":
 		b.tg.SendTo(chatID, b.help)
@@ -230,4 +271,19 @@ func (b *Bot) sortedNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// recordUser upserts the sender's users row (profile + last seen). Only for
+// private chats: a user's identity is their chat (users.telegram_id = chat id),
+// and in a group the sender is not the chat. A storage error is logged and the
+// command still runs.
+func (b *Bot) recordUser(m tg.Message) {
+	if m.From.ID == 0 || strconv.FormatInt(m.From.ID, 10) != m.ChatID {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := b.users.UpsertFromTelegram(ctx, m.From.ID, m.From.Username, m.From.FirstName, m.From.LanguageCode); err != nil {
+		logger().Error("record user failed", "err", err)
+	}
 }

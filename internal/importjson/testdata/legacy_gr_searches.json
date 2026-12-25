@@ -1,0 +1,14 @@
+{
+  "next_id": 20,
+  "searches": [
+    {"id": 17, "chat_id": "111", "from_code": "56014", "to_code": "57151", "date": "2030-01-15",
+     "dep_time": "07:45", "train_number": "803", "created_at": "2026-12-01T10:00:00Z",
+     "last_alert": "2026-12-02T08:00:00Z", "warned_not_found": true},
+    {"id": 18, "chat_id": "111", "from_code": "57151", "to_code": "56014", "date": "2030-01-16",
+     "dep_time": "14:00", "created_at": "2026-12-01T10:05:00Z"},
+    {"id": 19, "chat_id": "444", "from_code": "57151", "to_code": "56014", "date": "2030-02-01",
+     "train_number": "802", "created_at": "2026-12-03T09:00:00Z"},
+    {"id": 5, "chat_id": "111", "from_code": "56014", "to_code": "57151", "date": "2020-05-01",
+     "dep_time": "06:00", "created_at": "2020-04-01T09:00:00Z"}
+  ]
+}
