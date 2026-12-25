@@ -41,3 +41,7 @@ gr_searches.json
 # Build output
 /bin/
 /jarvis
+
+# SPA build output (embedded by internal/webui); only the placeholder is tracked
+/internal/webui/dist/*
+!/internal/webui/dist/.gitkeep

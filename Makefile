@@ -5,8 +5,9 @@ IMAGE ?= jarvis-bot
 SQLC  ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 
 REDOCLY ?= npx --yes @redocly/cli@2.99.0
+PNPM    ?= npx --yes pnpm@12.30.1
 
-.PHONY: build test vet lint run docker sqlc sqlc-check db-up migrate-status openapi-lint
+.PHONY: build test vet lint run docker sqlc sqlc-check db-up migrate-status openapi-lint web web-check web-dev
 
 build:
 	go build -o $(BIN) ./cmd/jarvis
@@ -45,3 +46,16 @@ migrate-status:
 # Lint the API contract (needs Node / npx).
 openapi-lint:
 	$(REDOCLY) lint api/openapi.yaml
+
+# SPA: build web/ into internal/webui/dist (embedded by the next go build).
+web:
+	cd web && $(PNPM) install --frozen-lockfile && $(PNPM) build
+
+# SPA checks (CI): lint, typecheck, tests, and the API types are current.
+web-check:
+	cd web && $(PNPM) install --frozen-lockfile && $(PNPM) lint && $(PNPM) typecheck && $(PNPM) test
+	cd web && $(PNPM) gen:api && git diff --exit-code -- src/api/schema.d.ts
+
+# SPA dev server on :5173, proxying /api to the Go server on :8090.
+web-dev:
+	cd web && $(PNPM) dev

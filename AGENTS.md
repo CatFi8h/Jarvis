@@ -40,8 +40,13 @@ Intervals and limits are `app_settings`, not env: `<provider>.check_interval`
 - Tooling: `Makefile`, golangci-lint v2 (`.golangci.yml`), GitHub Actions CI
   (`.github/workflows/ci.yml`: Postgres 17 service, `make vet test lint build`,
   `make sqlc-check`).
-- Frontend: plain HTML/CSS/JS in `internal/webapp/static/`, embedded with
-  `//go:embed`, uses the Telegram WebApp JS SDK. No build step.
+- Frontend: `web/` — Vite + React 19 + TypeScript (strict), React Router,
+  TanStack Query, Tailwind v4 + shadcn/ui-style components, ECharts (lazy),
+  i18next (en/ru/ka, lazy JSON), `@tma.js/sdk-react` (the renamed
+  `@telegram-apps/sdk-react`), `openapi-fetch` with types generated from
+  `api/openapi.yaml`. Vitest + Testing Library, ESLint (strict type-checked) +
+  Prettier. pnpm 12 (`npx pnpm@12.30.1`; corepack can't run it). Built into
+  `internal/webui/dist` and embedded in the binary.
 
 ## Layout
 
@@ -57,6 +62,14 @@ cmd/jarvis/main.go       entrypoint: load .env, then subcommand
                              migrate up, then internal/importjson.Run
 Makefile                 build (bin/jarvis) | test | vet | lint | run | docker |
                          sqlc | sqlc-check | db-up | migrate-status | openapi-lint
+                         | web | web-check | web-dev
+web/                     React SPA (see Stack): src/api (typed client, query
+                         hooks, schema.d.ts = pnpm gen:api), src/lib/platform.ts
+                         (Telegram init, theme → CSS vars, back button, haptics,
+                         browser theme toggle), src/i18n (+ locales), src/app
+                         (routes, layout: bottom tabs / desktop top nav),
+                         src/pages (Search, Watches, watch detail, Alerts,
+                         Settings, Login placeholder, lazy admin shell)
 api/openapi.yaml         OpenAPI 3.1 contract for /api/v1 — JSON-compatible YAML
                          (Go tests load it with encoding/json); redocly lints it
 sqlc.yaml                sqlc config: queries/*.sql → internal/store/storedb
@@ -64,7 +77,8 @@ sqlc.yaml                sqlc config: queries/*.sql → internal/store/storedb
 .github/workflows/ci.yml CI on push/PR
 run.sh                   local runner: build + cloudflared quick tunnel + bot
                          (fg | start | stop | restart | status | logs), state in .run/
-Dockerfile               multi-stage build → alpine image, state in /data
+Dockerfile               node stage (pnpm build web/) → Go build (embeds dist) →
+                         alpine image, state in /data
 docker-compose.yml       postgres (healthcheck, pgdata volume, 127.0.0.1:5432) +
                          bot (waits for healthy postgres) + cloudflared tunnel;
                          ./data mounted at /data (request.curl, import-json input)
@@ -207,9 +221,10 @@ internal/
                          watches row, chat prefs ↔ users.gr_*
     api.go               structured API used by internal/api (Directions,
                          TrainsFor, CreateSearch with typed errors, BookURL)
-  webapp/                static.go: embedded vanilla Mini App (index.html, app.js,
-                         style.css) served by internal/api; it calls /api/v1
-                         (replaced by the React SPA in T08)
+  webui/                 embeds web's build (dist/, only .gitkeep tracked); SPA
+                         handler: files as-is (/assets/* immutable, 1 y), other
+                         non-/api paths → index.html (no-cache); "not built" page
+                         when dist is empty
 ```
 
 ## Key flows
@@ -267,6 +282,9 @@ make vet test lint build   # what CI runs (plus make sqlc-check and make openapi
 go test ./...          # tests in internal/gr, webapp, platform/*, store (DB tests
                        # run only with TEST_DATABASE_URL set, else skipped)
 make sqlc              # regenerate internal/store/storedb after editing queries/migrations
+make web               # build the SPA into internal/webui/dist (then go build embeds it)
+make web-check         # SPA lint + typecheck + tests + API types up to date (CI)
+make web-dev           # Vite on :5173, proxying /api to :8090
 go run ./cmd/jarvis migrate status   # also: up | down
 cp .env.example .env   # then fill TELEGRAM_BOT_TOKEN, POSTGRES_PASSWORD, DATABASE_URL
 make db-up             # Postgres only, from docker-compose.yml (needed by run.sh / go run)
@@ -360,7 +378,8 @@ and must be updated as tasks land.
 - Station/train names from gr.com.ge and the watch label ("#12 Tbilisi→Batumi
   …") are not translated; ka/ru catalogs were written by the engineer, not a
   native speaker.
-- Mini App UI/API is English only (T08/T09).
+- SPA pages beyond Search/Watches/Alerts/Settings are placeholders (T09/T10);
+  /login is a placeholder until the Login Widget (T09).
 - Search ids are global watch ids (renumbered by the import).
 - No tests for the `nike` commands package.
 - Nike is still configured process-wide via env (one product for all chats);

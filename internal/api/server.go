@@ -1,6 +1,6 @@
 // Package api is the REST API v1 (/api/v1) described by api/openapi.yaml —
-// the contract the SPA (T08–T10) and the current Mini App use — plus the
-// static Mini App at /. Auth comes from internal/auth (tma header or session
+// the contract the SPA uses — plus the SPA itself (internal/webui) at every
+// other path. Auth comes from internal/auth (tma header or session
 // cookie); every handler reads the caller from the request context and scopes
 // its queries to them.
 package api
@@ -8,7 +8,6 @@ package api
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"net/http"
 	"time"
 
@@ -53,7 +52,7 @@ type Deps struct {
 	Quotas    *auth.Quotas
 	Providers []string      // enabled providers
 	AppURL    func() string // Mini App URL ("" if unknown)
-	Static    fs.FS         // Mini App files served at / (nil = none)
+	Web       http.Handler  // the SPA, served for every non-/api path (nil = none)
 	Now       func() time.Time
 }
 
@@ -78,8 +77,8 @@ func New(addr string, d Deps) *Server {
 // Handler is the full route table with middleware.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	if s.d.Static != nil {
-		mux.Handle("/", http.FileServerFS(s.d.Static)) // FileServer answers GET/HEAD
+	if s.d.Web != nil {
+		mux.Handle("/", s.d.Web)
 	}
 	s.d.Auth.LoginRoutes(mux) // /api/v1/auth/*
 

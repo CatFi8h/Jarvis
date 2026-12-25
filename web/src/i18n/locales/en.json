@@ -1,0 +1,61 @@
+{
+  "app": { "title": "Train Watch" },
+  "nav": {
+    "search": "Search",
+    "watches": "Watches",
+    "alerts": "Alerts",
+    "settings": "Settings",
+    "admin": "Admin"
+  },
+  "common": {
+    "loading": "Loading…",
+    "retry": "Try again",
+    "back": "Back",
+    "error": "Something went wrong: {{message}}"
+  },
+  "search": {
+    "title": "Where to?",
+    "pickDate": "Pick a date",
+    "today": "Today",
+    "tomorrow": "Tomorrow",
+    "trains": "Trains on {{date}}",
+    "noTrains": "No trains this day.",
+    "seats": "{{count}} seats",
+    "soldOut": "Sold out",
+    "seatsUnknown": "Seats unknown — sales may not be open yet",
+    "from": "from {{origin}}",
+    "watch": "Watch",
+    "watching": "✓ Watching",
+    "started": "Watching started — you'll get a message when seats appear.",
+    "startedAvailable": "Seats are available right now — open Watches to book!"
+  },
+  "watches": {
+    "title": "My watches",
+    "empty": "No active watches yet. Start one in Search.",
+    "seats": "Seats!",
+    "check": "Check now",
+    "stop": "Stop",
+    "book": "Book",
+    "confirmStop": "Stop watching {{target}} on {{date}}?",
+    "stopped": "Watch stopped.",
+    "notFound": "This watch doesn't exist or isn't yours."
+  },
+  "alerts": { "title": "Alerts", "empty": "No messages yet." },
+  "settings": {
+    "title": "Settings",
+    "language": "Language",
+    "theme": "Theme",
+    "themeSystem": "System",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "themeTelegram": "Follows your Telegram theme.",
+    "account": "Signed in as {{name}}"
+  },
+  "login": {
+    "title": "Sign in",
+    "text": "Open Train Watch from the Telegram bot, or sign in with Telegram on the web (coming soon).",
+    "openBot": "Open in Telegram"
+  },
+  "admin": { "title": "Admin", "soon": "The admin panel arrives in a later release." },
+  "notFound": { "title": "Page not found", "home": "Go home" }
+}

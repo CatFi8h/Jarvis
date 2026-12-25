@@ -27,7 +27,7 @@ import (
 	"jarvis-bot/internal/store"
 	"jarvis-bot/internal/store/storetest"
 	"jarvis-bot/internal/watch"
-	"jarvis-bot/internal/webapp"
+	"jarvis-bot/internal/webui"
 )
 
 const testToken = "12345:TEST_TOKEN"
@@ -110,7 +110,7 @@ func newAPI(t *testing.T, admins ...int64) *apiEnv {
 	svc.SecureCookies = false
 	s := New(":0", Deps{Auth: svc, GR: app, Check: sched, Users: users, Watches: watches, Reads: store.NewReads(d.Pool),
 		Settings: settings, Audit: store.NewAudit(d.Pool), Quotas: quotas, Providers: []string{"gr"},
-		AppURL: func() string { return "https://app.example" }, Static: webapp.Static()})
+		AppURL: func() string { return "https://app.example" }, Web: webui.Handler()})
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	return &apiEnv{t: t, srv: srv, s: s, d: d, users: users, ws: watches, gr: fx}
@@ -441,7 +441,7 @@ func TestMiddleware(t *testing.T) {
 	res, _ = http.Get(e.srv.URL + "/")
 	b, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if res.StatusCode != 200 || res.Header.Get("X-Frame-Options") != "" || !strings.Contains(string(b), "telegram-web-app.js") {
+	if res.StatusCode != 200 || res.Header.Get("X-Frame-Options") != "" || !strings.Contains(string(b), "<html") {
 		t.Fatalf("static %d %v", res.StatusCode, res.Header)
 	}
 	// Body limit.

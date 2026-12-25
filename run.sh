@@ -49,6 +49,13 @@ fg() {
     fi
   fi
 
+  if command -v npx >/dev/null 2>&1; then
+    echo "building web UI…"
+    make web >/dev/null
+  else
+    echo "node/npx not found — serving the 'web UI not built' page (run make web elsewhere)" >&2
+  fi
+
   echo "building…"
   go build -o "$BIN" ./cmd/jarvis
 

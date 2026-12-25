@@ -68,7 +68,8 @@ internal/
   gr/                  # /gr_* commands (+ api.go: structured API for the Mini App)
   api/                 # REST API v1 (contract: api/openapi.yaml) + serves the Mini App
   auth/                # Telegram initData / Login Widget, sessions, CSRF, quotas
-  webapp/              # embedded Mini App files
+  webui/               # embeds the built SPA (web/ → internal/webui/dist)
+web/                   # React + TypeScript SPA (Mini App + web), see web/ README section
 ```
 
 ## Run
@@ -126,6 +127,19 @@ The JSON API lives under `/api/v1`; `api/openapi.yaml` is the contract
 on the web log in via `POST /api/v1/auth/telegram-login` and use the session
 cookie plus the `X-CSRF-Token` header. Admin endpoints are under
 `/api/v1/admin/*`.
+
+### Web UI (SPA)
+
+`web/` is a React + TypeScript app built with Vite and embedded into the Go
+binary. It runs inside Telegram (Mini App: Telegram theme, back button) and in
+a normal browser (own light/dark toggle).
+
+```sh
+make web        # build into internal/webui/dist (Docker does this itself)
+make web-dev    # dev server on http://localhost:5173, /api proxied to :8090
+make web-check  # lint, typecheck, unit tests
+cd web && npx pnpm@12.30.1 gen:api   # regenerate API types after editing api/openapi.yaml
+```
 
 ### Development
 
