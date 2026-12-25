@@ -117,11 +117,18 @@ func (s *Search) label() string {
 type DBStore struct {
 	users   *store.Users
 	watches *store.Watches
+	quota   Quota
 }
 
-// NewDBStore returns a Store over the users and watches repositories.
-func NewDBStore(users *store.Users, watches *store.Watches) *DBStore {
-	return &DBStore{users: users, watches: watches}
+// Quota checks plan limits before a watch is created (auth.Quotas).
+type Quota interface {
+	CheckNewWatch(ctx context.Context, userID int64, plan string) error
+}
+
+// NewDBStore returns a Store over the users and watches repositories; quota
+// may be nil (no limit, tests).
+func NewDBStore(users *store.Users, watches *store.Watches, quota Quota) *DBStore {
+	return &DBStore{users: users, watches: watches, quota: quota}
 }
 
 var _ Store = (*DBStore)(nil)
@@ -192,6 +199,11 @@ func (d *DBStore) AddSearch(ctx context.Context, s Search) (Search, error) {
 	u, err := d.user(ctx, s.ChatID)
 	if err != nil {
 		return Search{}, err
+	}
+	if d.quota != nil {
+		if err := d.quota.CheckNewWatch(ctx, u.ID, u.Plan); err != nil {
+			return Search{}, err
+		}
 	}
 	day, err := ParseDay(s.Date)
 	if err != nil {

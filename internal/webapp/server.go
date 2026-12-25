@@ -1,7 +1,8 @@
 // Package webapp serves the Telegram Mini App: the static frontend plus a small
-// JSON API over the GR watcher. Requests are authenticated with the Mini App
-// initData signature (HMAC over the bot token), so the backend derives the
-// Telegram user id itself — the client never states who it is.
+// JSON API over the GR feature, and the /api/v1 auth endpoints. Requests are
+// authenticated by internal/auth (Mini App initData in "Authorization: tma …",
+// or a session cookie), so the backend derives the Telegram user itself — the
+// client never states who it is.
 package webapp
 
 import (
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	"jarvis-bot/internal/auth"
 	"jarvis-bot/internal/gr"
 	platformlog "jarvis-bot/internal/platform/log"
 )
@@ -22,17 +24,16 @@ import (
 //go:embed static
 var staticFS embed.FS
 
-const initDataMaxAge = 12 * time.Hour
-
 // Server is the Mini App HTTP server.
 type Server struct {
-	addr     string
-	botToken string
-	gr       *gr.App
+	addr  string
+	authn *auth.Service
+	gr    *gr.App
 }
 
-func New(addr, botToken string, w *gr.App) *Server {
-	return &Server{addr: addr, botToken: botToken, gr: w}
+// New returns the server.
+func New(addr string, authSvc *auth.Service, w *gr.App) *Server {
+	return &Server{addr: addr, authn: authSvc, gr: w}
 }
 
 // handler builds the full route table (static frontend + authenticated API).
@@ -41,6 +42,7 @@ func (s *Server) handler() http.Handler {
 
 	static, _ := fs.Sub(staticFS, "static")
 	mux.Handle("GET /", http.FileServerFS(static))
+	s.authn.Routes(mux)
 
 	mux.HandleFunc("GET /api/meta", s.auth(s.handleMeta))
 	mux.HandleFunc("GET /api/trains", s.auth(s.handleTrains))
@@ -67,23 +69,14 @@ func (s *Server) Run(ctx context.Context) {
 	}
 }
 
-// auth validates the initData passed in "Authorization: tma <initData>" and
-// injects the resolved chat id into the handler.
+// auth requires an authenticated caller (tma header or session cookie, see
+// internal/auth) and passes their chat id (== Telegram user id) to next.
 func (s *Server) auth(next func(w http.ResponseWriter, r *http.Request, chatID string)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		const prefix = "tma "
-		h := r.Header.Get("Authorization")
-		if len(h) <= len(prefix) || h[:len(prefix)] != prefix {
-			jsonError(w, http.StatusUnauthorized, "missing initData")
-			return
-		}
-		chatID, err := validateInitData(h[len(prefix):], s.botToken, initDataMaxAge)
-		if err != nil {
-			jsonError(w, http.StatusUnauthorized, "auth failed: "+err.Error())
-			return
-		}
-		next(w, r, chatID)
-	}
+	h := s.authn.Middleware(auth.RequireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, _ := auth.FromContext(r.Context())
+		next(w, r, p.ChatID())
+	})))
+	return h.ServeHTTP
 }
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request, chatID string) {

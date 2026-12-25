@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"jarvis-bot/internal/auth"
 	"jarvis-bot/internal/i18n"
 	platformlog "jarvis-bot/internal/platform/log"
 	grprov "jarvis-bot/internal/providers/gr"
@@ -28,8 +29,6 @@ import (
 )
 
 const name = grprov.Name
-
-const maxSearchesPerChat = 10
 
 // Checker is what the commands need from the watch scheduler.
 type Checker interface {
@@ -317,8 +316,9 @@ func (a *App) handleSearch(lang, chatID, args string) string {
 
 	s, dup, err := a.addSearch(chatID, from, to, date, depTime, trainNum)
 	switch {
-	case errors.Is(err, errLimit):
-		return t("gr.limit", "max", maxSearchesPerChat)
+	case isQuota(err):
+		q, _ := auth.AsQuota(err)
+		return t("quota_exceeded", "max", q.Limit)
 	case err != nil:
 		return storageFailed(lang, "add search", err)
 	case dup:
@@ -468,12 +468,11 @@ func (a *App) StatusLine(lang, chatID string) string {
 	return sb.String()
 }
 
-// errLimit means the chat already runs maxSearchesPerChat searches.
-var errLimit = errors.New("search limit reached")
+func isQuota(err error) bool { _, ok := auth.AsQuota(err); return ok }
 
 // addSearch creates a search for the chat unless an identical one is active
-// (then it returns that one with dup=true) or the chat is at its limit
-// (errLimit). Creating a search also subscribes the chat and unmutes alerts,
+// (then it returns that one with dup=true); the store enforces the plan's
+// quota (auth.QuotaError). Creating a search also subscribes the chat and unmutes alerts,
 // as /gr_start does.
 func (a *App) addSearch(chatID, from, to, date, depTime, trainNum string) (s Search, dup bool, err error) {
 	ctx, cancel := opCtx()
@@ -486,9 +485,6 @@ func (a *App) addSearch(chatID, from, to, date, depTime, trainNum string) (s Sea
 		if ex.FromCode == from && ex.Date == date && ex.DepTime == depTime && ex.TrainNum == trainNum {
 			return ex, true, nil
 		}
-	}
-	if len(existing) >= maxSearchesPerChat {
-		return Search{}, false, errLimit
 	}
 	if err := a.store.Subscribe(ctx, chatID); err != nil {
 		return Search{}, false, err

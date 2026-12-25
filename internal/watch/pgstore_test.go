@@ -80,7 +80,7 @@ func TestSchedulerOnPostgres(t *testing.T) {
 	sched := watch.NewScheduler(watch.NewRegistry(prov),
 		watch.NewPGStore(watches, store.NewPolls(d.Pool), store.NewNotifications(d.Pool)),
 		watch.SettingsFrom{S: settings}, clock)
-	app := gr.New(prov, gr.NewDBStore(users, watches), sched)
+	app := gr.New(prov, gr.NewDBStore(users, watches, nil), sched)
 
 	// Three users watch N804 on the same route+date; one of them is muted.
 	date := time.Now().AddDate(0, 0, 2).Format("2006-01-02")

@@ -49,7 +49,7 @@ func TestImport(t *testing.T) {
 	}
 
 	// The bot's view through gr.DBStore matches the JSON.
-	st := gr.NewDBStore(store.NewUsers(d.Pool), store.NewWatches(d.Pool))
+	st := gr.NewDBStore(store.NewUsers(d.Pool), store.NewWatches(d.Pool), nil)
 	list, err := st.ChatSearches(ctx, "111")
 	if err != nil {
 		t.Fatal(err)

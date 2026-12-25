@@ -6,11 +6,9 @@
   "storage_error": "⚠️ Storage problem — please try again in a moment.",
   "unknown_command": "Unknown command.\n\n{help}",
   "not_checked": "not checked yet",
-
   "welcome": "👋 Hi, {name}! I watch Georgian Railway trains (Tbilisi ↔ Batumi) for free seats and message you the moment they appear.\n\nTap “Open app” to pick a train, or send /help for text commands. /lang changes the language.",
   "welcome.no_app": "👋 Hi, {name}! I watch Georgian Railway trains (Tbilisi ↔ Batumi) for free seats and message you the moment they appear.\n\nSend /help to see the commands. /lang changes the language.",
   "friend": "there",
-
   "help.intro": "👋 Jarvis bot. Available watches — subscribe to whichever you want:",
   "help.app": "🚆 Easiest way to watch trains: /app — opens the Train Watch Mini App (all buttons, no typing).",
   "help.start": "/{p}_start – subscribe & show current state",
@@ -25,20 +23,17 @@
   "help.gr_heartbeat": "/gr_heartbeat_off | /gr_heartbeat_on – periodic pings",
   "help.all_status": "/status – state of everything you watch",
   "help.lang": "/lang – change language",
-
   "app.not_configured": "Mini App is not configured (WEBAPP_URL / WEBAPP_TUNNEL_METRICS unset).",
   "app.starting": "🚆 Mini App is still starting up — try /app again in a few seconds.",
   "app.prompt": "🚆 Tap below to pick a direction, date and train with buttons — no typing needed:",
   "app.button": "Open Train Watch",
   "menu.button": "🚆 Trains",
-
   "lang.pick": "🌐 Choose your language:",
   "lang.set": "✅ Language: English",
   "lang.bad": "Use /lang en, /lang ru or /lang ka.",
   "lang.name.en": "English",
   "lang.name.ru": "Русский",
   "lang.name.ka": "ქართული",
-
   "btn.book": "🎟 Book",
   "btn.stop": "⏹ Stop",
   "btn.app": "📱 Open app",
@@ -46,7 +41,6 @@
   "cb.stopped_toast": "Stopped",
   "cb.not_found": "This watch is no longer active.",
   "cb.unknown": "Unknown action.",
-
   "cmd.start": "Start & welcome",
   "cmd.help": "All commands",
   "cmd.app": "Open the Train Watch app",
@@ -57,7 +51,6 @@
   "cmd.gr_list": "Your searches",
   "cmd.gr_check": "Check now",
   "cmd.gr_cancel": "Stop a search: <id|all>",
-
   "watch.fetch_error": "fetch error: {error}",
   "watch.paused": "provider paused after repeated failures — try again in a few minutes",
   "watch.alert": "✅ {provider} watch #{id}: {summary}",
@@ -65,7 +58,6 @@
   "watch.expired": "🗓 {provider} watch #{id} expired.",
   "heartbeat": "⏱ Still watching {n} search(es):\n{lines}",
   "heartbeat.line": "{label}: {result}",
-
   "gr.usage": "Usage:\n/gr_trains <tb|bt> <date> — list trains & seats (tb = Tbilisi→Batumi, bt = Batumi→Tbilisi; date = YYYY-MM-DD, today, tomorrow)\n/gr_search <tb|bt> <date> <HH:MM and/or train number> — start watching a train, e.g.\n   /gr_search tb 2026-08-20 06:00\n   /gr_search bt tomorrow 803\n/gr_list — your active searches\n/gr_cancel <id|all> — stop a search\n/gr_check [id] — check now",
   "gr.subscribed": "🚆 Subscribed to GR (Georgian Railway) alerts.\n\n{usage}",
   "gr.muted": "🔕 GR seat alerts paused for this chat (searches keep running). /gr_continue to resume.",
@@ -88,7 +80,6 @@
   "gr.trains.seats": "{total} seats ({classes})",
   "gr.trains.sold_out": "sold out",
   "gr.trains.footer": "Start watching one: /gr_search {dir} {date} <HH:MM or train number>",
-  "gr.limit": "⚠️ Limit of {max} active searches per chat reached. /gr_cancel one first.",
   "gr.duplicate": "You already watch this train — search #{id}.",
   "gr.started": "🔍 Search #{id} started: {route} {date} {target}, checking every {interval}.\n\nRight now: {now}",
   "gr.list.empty": "No active searches. Start one:\n\n{usage}",
@@ -123,7 +114,6 @@
   "gr.alert": "✅ <b>Search #{id} — seats available!</b>\nN{train} {from}→{to} at {time} on {date}\n\n{classes}\nTotal: {total}",
   "gr.warning": "⚠️ Search #{id}: {detail}",
   "gr.expired": "🗓 Search #{id} ({route} {date} {target}) expired — its date has passed.",
-
   "nike.subscribed": "👟 Subscribed to Nike. Watching {style} (sizes: {sizes}) every {interval}.\nCurrent stock:\n{stock}",
   "nike.muted": "🔕 Nike alerts paused for this chat. Send /nike_continue to resume.",
   "nike.unmuted": "🔔 Nike alerts resumed.",
@@ -137,5 +127,6 @@
   "nike.result.out_of_stock": "watched sizes out of stock",
   "nike.alert": "🔥 <b>BACK IN STOCK — {style}</b>\n{sizes}\nhttps://www.nike.com/t/-/{style}",
   "nike.warning": "⚠️ Nike watch #{id}: {detail}",
-  "nike.expired": "🗓 Nike watch #{id} expired."
+  "nike.expired": "🗓 Nike watch #{id} expired.",
+  "quota_exceeded": "⚠️ Your plan allows {max} active watches. Cancel one (/gr_list, /gr_cancel) to add another."
 }

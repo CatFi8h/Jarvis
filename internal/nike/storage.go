@@ -77,19 +77,25 @@ func sizeLess(a, b string) bool {
 type DBStore struct {
 	users   *store.Users
 	watches *store.Watches
+	quota   Quota
 	params  json.RawMessage
 	target  string
+}
+
+// Quota checks plan limits before a watch is created (auth.Quotas).
+type Quota interface {
+	CheckNewWatch(ctx context.Context, userID int64, plan string) error
 }
 
 var _ Store = (*DBStore)(nil)
 
 // NewDBStore returns a Store whose new watches record the product in c.
-func NewDBStore(c cfgpkg.Nike, users *store.Users, watches *store.Watches) *DBStore {
+func NewDBStore(c cfgpkg.Nike, users *store.Users, watches *store.Watches, quota Quota) *DBStore {
 	pr := nikeprov.Params{GroupKey: c.GroupKey, StyleColor: c.StyleColor, Sizes: SizesOf(c),
 		Marketplace: c.Marketplace, Language: c.Language}
 	p, _ := json.Marshal(pr)
 	target := nikeprov.New().TargetKey(&pr)
-	return &DBStore{users: users, watches: watches, params: p, target: target}
+	return &DBStore{users: users, watches: watches, quota: quota, params: p, target: target}
 }
 
 func (d *DBStore) userID(ctx context.Context, chatID string, create bool) (int64, bool, error) {
@@ -118,6 +124,15 @@ func (d *DBStore) Subscribe(ctx context.Context, chatID string) error {
 		return err
 	}
 	if len(ws) == 0 {
+		if d.quota != nil {
+			u, err := d.users.ByID(ctx, uid)
+			if err != nil {
+				return err
+			}
+			if err := d.quota.CheckNewWatch(ctx, uid, u.Plan); err != nil {
+				return err
+			}
+		}
 		_, err = d.watches.Create(ctx, store.NewWatch{UserID: uid, Provider: name, Params: d.params, TargetKey: d.target})
 		return err
 	}

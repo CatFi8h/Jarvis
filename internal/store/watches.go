@@ -98,6 +98,12 @@ func (r *Watches) ListActiveByUser(ctx context.Context, userID int64, provider s
 	return out, nil
 }
 
+// CountAllActive counts the user's active watches over all providers (quotas).
+func (r *Watches) CountAllActive(ctx context.Context, userID int64) (int, error) {
+	n, err := r.q.CountAllActiveWatchesByUser(ctx, userID)
+	return int(n), err
+}
+
 // CountActiveByUser counts the user's active watches for provider.
 func (r *Watches) CountActiveByUser(ctx context.Context, userID int64, provider string) (int, error) {
 	n, err := r.q.CountActiveWatchesByUser(ctx, storedb.CountActiveWatchesByUserParams{UserID: userID, Provider: provider})
