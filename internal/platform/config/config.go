@@ -352,3 +352,11 @@ func TestDatabaseURL() string {
 	v, _ := os.LookupEnv("TEST_DATABASE_URL")
 	return v
 }
+
+// InCI reports whether we run under CI (GitHub Actions sets CI=true). DB
+// tests fail instead of skipping there, so a broken TEST_DATABASE_URL can't
+// silently turn them off.
+func InCI() bool {
+	v, _ := os.LookupEnv("CI")
+	return v == "true"
+}

@@ -4,8 +4,8 @@
 // the test ends — so tests can run in parallel against one Postgres without
 // seeing each other's rows, and leave nothing behind.
 //
-// Tests are skipped when TEST_DATABASE_URL is unset (CI provides it; locally:
-// `make db-up` and export the URL from .env.example).
+// Tests are skipped when TEST_DATABASE_URL is unset (locally: `make db-up` and
+// export the URL from .env.example); under CI=true they fail instead.
 package storetest
 
 import (
@@ -52,6 +52,9 @@ func NewEmpty(t testing.TB) *DB {
 	t.Helper()
 	url := config.TestDatabaseURL()
 	if url == "" {
+		if config.InCI() {
+			t.Fatalf("%s must be set in CI", EnvVar)
+		}
 		t.Skipf("%s not set; skipping DB test", EnvVar)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
