@@ -37,3 +37,7 @@ go.work.sum
 /.run/
 subscribers.json
 gr_searches.json
+
+# Build output
+/bin/
+/jarvis

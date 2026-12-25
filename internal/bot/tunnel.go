@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -65,7 +64,7 @@ func (b *Bot) watchTunnel(ctx context.Context, metricsURL string) {
 			if b.appURL() == "" {
 				wait = tunnelRetryEvery
 			} else {
-				log.Printf("tunnel: %v (keeping %s)", err, b.appURL())
+				logger().Warn("tunnel lookup failed, keeping current URL", "url", b.appURL(), "err", err)
 				wait = tunnelCheckEvery
 			}
 			continue
@@ -75,9 +74,9 @@ func (b *Bot) watchTunnel(ctx context.Context, metricsURL string) {
 			continue
 		}
 		b.webURL.Store(u)
-		log.Printf("tunnel: Mini App URL is %s", u)
+		logger().Info("tunnel: Mini App URL changed", "url", u)
 		if err := b.tg.SetMenuButton("🚆 Trains", u); err != nil {
-			log.Printf("menu button: %v", err)
+			logger().Warn("menu button", "err", err)
 		}
 	}
 }

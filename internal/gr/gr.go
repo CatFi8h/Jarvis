@@ -15,7 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,13 +25,14 @@ import (
 	"sync"
 	"time"
 
+	"jarvis-bot/internal/platform/config"
+	platformlog "jarvis-bot/internal/platform/log"
 	"jarvis-bot/internal/subs"
 	"jarvis-bot/internal/tg"
 )
 
 const (
-	name            = "gr"
-	defaultEndpoint = "https://gr.com.ge/api/ticket-search"
+	name = "gr"
 )
 
 // ─────────────────────────────── stations ──────────────────────────────────
@@ -72,81 +73,14 @@ func routeLabel(from, to string) string {
 
 // ─────────────────────────────── config ────────────────────────────────────
 
-type Config struct {
-	Passengers string
-	Child      string
-	Disabled   string
+// Config is the GR section of the process config (internal/platform/config);
+// the alias keeps the package's existing name for it.
+type Config = config.GR
 
-	Interval      time.Duration
-	AlertRepeat   time.Duration
-	HeartbeatEver time.Duration
-
-	APIEndpoint      string
-	ScheduleEndpoint string
-	RouteType        int
-
-	SearchesFile string
-
-	CurlFile   string
-	APIURL     string
-	APIMethod  string
-	APIBody    string
-	APIHeaders map[string]string
-}
-
-func loadConfig() (*Config, error) {
-	c := &Config{
-		Passengers:       env("PASSENGERS", "1"),
-		Child:            env("CHILD_PASSENGERS", "0"),
-		Disabled:         env("DISABLED_PASSENGERS", "0"),
-		APIEndpoint:      env("API_ENDPOINT", defaultEndpoint),
-		ScheduleEndpoint: env("SCHEDULE_ENDPOINT", defaultScheduleEndpoint),
-		SearchesFile:     env("GR_SEARCHES_FILE", "gr_searches.json"),
-		CurlFile:         env("API_CURL_FILE", "request.curl"),
-		APIURL:           env("API_URL", ""),
-		APIMethod:        env("API_METHOD", ""),
-		APIBody:          env("API_BODY", ""),
-		APIHeaders:       map[string]string{},
-	}
-	c.RouteType = atoiDefault(env("ROUTE_TYPE", "0"), 0)
-	c.Interval = envDur("CHECK_INTERVAL", 5*time.Minute)
-	c.AlertRepeat = envDur("ALERT_REPEAT", 30*time.Minute)
-	c.HeartbeatEver = envDur("HEARTBEAT_EVERY", 0) // 0 = off
-	if v := env("API_HEADERS_JSON", ""); v != "" {
-		_ = json.Unmarshal([]byte(v), &c.APIHeaders)
-	}
-
-	if c.Interval < time.Minute {
-		c.Interval = time.Minute // be polite to the site
-	}
-	return c, nil
-}
-
-func (c *Config) bookURL(from, to, date string) string {
+func bookURL(c *Config, from, to, date string) string {
 	return fmt.Sprintf("https://gr.com.ge/en/search?startStationCode=%s&endStationCode=%s"+
 		"&departureDateFrom=%s&standard_passengers=%s&child_passengers=%s&disabled_passengers=%s",
 		from, to, date, c.Passengers, c.Child, c.Disabled)
-}
-
-func env(k, def string) string {
-	if v, ok := os.LookupEnv(k); ok {
-		return v
-	}
-	return def
-}
-
-func envDur(k string, def time.Duration) time.Duration {
-	v := env(k, "")
-	if v == "" {
-		return def
-	}
-	if d, err := time.ParseDuration(v); err == nil {
-		return d
-	}
-	if n, err := strconv.Atoi(v); err == nil { // bare number = minutes
-		return time.Duration(n) * time.Minute
-	}
-	return def
 }
 
 // ─────────────────────────── request building ──────────────────────────────
@@ -320,8 +254,8 @@ func parseCurl(curl string) *request {
 			r.headers["Cookie"] = next()
 		case strings.HasPrefix(t, "http"):
 			r.url = t
-		case strings.HasPrefix(t, "-"):
-			// no-arg flags we ignore (--compressed, -s, -L, -k, ...)
+		default:
+			// "curl" itself and no-arg flags we ignore (--compressed, -s, -L, -k, ...)
 		}
 	}
 	if r.method == "" {
@@ -341,8 +275,8 @@ func shellSplit(s string) []string {
 	inTok := false
 	for i := 0; i < len(s); {
 		c := s[i]
-		switch {
-		case c == '\'':
+		switch c {
+		case '\'':
 			inTok = true
 			i++
 			for i < len(s) && s[i] != '\'' {
@@ -350,7 +284,7 @@ func shellSplit(s string) []string {
 				i++
 			}
 			i++
-		case c == '"':
+		case '"':
 			inTok = true
 			i++
 			for i < len(s) && s[i] != '"' {
@@ -361,7 +295,7 @@ func shellSplit(s string) []string {
 				i++
 			}
 			i++
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+		case ' ', '\t', '\n', '\r':
 			if inTok {
 				out = append(out, cur.String())
 				cur.Reset()
@@ -594,15 +528,11 @@ type Watcher struct {
 	lastCheck time.Time
 }
 
-// New builds the GR watcher, loading defaults from the environment and active
-// searches from the searches file.
-func New(reg *subs.Registry, t *tg.Telegram) (*Watcher, error) {
-	cfg, err := loadConfig()
-	if err != nil {
-		return nil, err
-	}
+// New builds the GR watcher from its config section, loading active searches
+// from the searches file.
+func New(cfg config.GR, reg *subs.Registry, t *tg.Telegram) (*Watcher, error) {
 	return &Watcher{
-		cfg:    cfg,
+		cfg:    &cfg,
 		client: &http.Client{Timeout: 30 * time.Second},
 		reg:    reg,
 		tg:     t,
@@ -611,6 +541,8 @@ func New(reg *subs.Registry, t *tg.Telegram) (*Watcher, error) {
 }
 
 func (w *Watcher) Name() string { return name }
+
+func logger() *slog.Logger { return platformlog.For(name) }
 
 // fetchRides performs one API call for a route+date and parses the trains.
 func (w *Watcher) fetchRides(from, to, date string) ([]ride, error) {
@@ -697,7 +629,6 @@ func (w *Watcher) checkAll(alert bool) []searchResult {
 		err   error
 	}
 	cache := map[routeKey]fetched{}
-	ts := time.Now().Format("15:04:05")
 	var results []searchResult
 	for i := range searches {
 		s := searches[i]
@@ -708,12 +639,12 @@ func (w *Watcher) checkAll(alert bool) []searchResult {
 			f = fetched{rides: rides, err: err}
 			cache[key] = f
 			if err != nil {
-				log.Printf("[gr] [%s] %s %s: fetch error: %v", ts, routeLabel(key.From, key.To), key.Date, err)
+				logger().Warn("fetch failed", "route", routeLabel(key.From, key.To), "date", key.Date, "err", err)
 			}
 		}
 		res := w.evaluate(s, f.rides, f.err)
 		results = append(results, res)
-		w.logResult(ts, res)
+		w.logResult(res)
 		if alert {
 			w.maybeAlert(res)
 		}
@@ -721,17 +652,17 @@ func (w *Watcher) checkAll(alert bool) []searchResult {
 	return results
 }
 
-func (w *Watcher) logResult(ts string, res searchResult) {
+func (w *Watcher) logResult(res searchResult) {
 	s := res.search
 	switch {
 	case res.err != nil:
 		// fetch errors logged once per route in checkAll
 	case res.notFound:
-		log.Printf("[gr] [%s] #%d %s", ts, s.ID, res.diag)
+		logger().Info("train not found", "search_id", s.ID, "diag", res.diag)
 	case res.available:
-		log.Printf("[gr] [%s] #%d N%d @ %s — SEATS AVAILABLE: %d (%s)", ts, s.ID, res.ride.RideNumber, res.ride.hhmm(), res.total, res.breakdown)
+		logger().Info("seats available", "search_id", s.ID, "train", res.ride.RideNumber, "dep", res.ride.hhmm(), "total", res.total, "breakdown", res.breakdown)
 	default:
-		log.Printf("[gr] [%s] #%d N%d @ %s — no seats (sold out)", ts, s.ID, res.ride.RideNumber, res.ride.hhmm())
+		logger().Info("no seats", "search_id", s.ID, "train", res.ride.RideNumber, "dep", res.ride.hhmm())
 	}
 }
 
@@ -772,7 +703,7 @@ func (w *Watcher) alertText(res searchResult) string {
 	dep, arr := r.seg()
 	return fmt.Sprintf("✅ Search #%d — seats available!\nN%d %s→%s at %s on %s\n\n%s\nTotal: %d\n\nBook now: %s",
 		s.ID, r.RideNumber, dep.Station.Name, arr.Station.Name,
-		r.hhmm(), s.Date, res.breakdown, res.total, w.cfg.bookURL(s.FromCode, s.ToCode, s.Date))
+		r.hhmm(), s.Date, res.breakdown, res.total, bookURL(w.cfg, s.FromCode, s.ToCode, s.Date))
 }
 
 // statusFor formats one search's poll result as a reply line.
@@ -786,7 +717,7 @@ func (w *Watcher) statusFor(res searchResult) string {
 		return head + " — ⚠️ " + res.diag
 	case res.available:
 		return head + fmt.Sprintf(" — ✅ %d seats (%s)\nBook: %s",
-			res.total, res.breakdown, w.cfg.bookURL(s.FromCode, s.ToCode, s.Date))
+			res.total, res.breakdown, bookURL(w.cfg, s.FromCode, s.ToCode, s.Date))
 	default:
 		return head + " — no seats yet (sold out)"
 	}
@@ -809,8 +740,7 @@ func (s *Search) targetShort() string {
 
 // Run is the independent poll loop plus optional heartbeat.
 func (w *Watcher) Run(ctx context.Context) {
-	log.Printf("[gr] multi-search watcher | %d active searches | every %s",
-		len(w.store.Snapshot()), w.cfg.Interval)
+	logger().Info("multi-search watcher started", "active_searches", len(w.store.Snapshot()), "interval", w.cfg.Interval.String())
 
 	if w.cfg.HeartbeatEver > 0 {
 		go func() {
@@ -833,7 +763,7 @@ func (w *Watcher) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			log.Println("[gr] shutting down")
+			logger().Info("shutting down")
 			w.tg.Broadcast(w.reg.Targets(name, true), "👋 GR watcher stopped.")
 			return
 		case <-ticker.C:

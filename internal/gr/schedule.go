@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-const defaultScheduleEndpoint = "https://gr.com.ge/api/schedules/core"
-
 // Numeric station ids used by schedules/core (distinct from the 5-digit codes
 // used by ticket-search).
 const (

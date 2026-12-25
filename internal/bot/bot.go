@@ -1,4 +1,4 @@
-// Package bot is the application service: it loads config, wires the shared
+// Package bot is the application service: it takes the loaded config, wires the shared
 // Telegram client, subscriber registry and parsers, and owns the runtime
 // lifecycle (parser goroutines + the single command listener). main is just an
 // entrypoint that constructs a Bot and runs it.
@@ -7,9 +7,8 @@ package bot
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -18,6 +17,8 @@ import (
 	"jarvis-bot/internal/gr"
 	"jarvis-bot/internal/nike"
 	"jarvis-bot/internal/parser"
+	"jarvis-bot/internal/platform/config"
+	platformlog "jarvis-bot/internal/platform/log"
 	"jarvis-bot/internal/subs"
 	"jarvis-bot/internal/tg"
 	"jarvis-bot/internal/webapp"
@@ -36,44 +37,34 @@ type Bot struct {
 	tunnelMetrics string         // cloudflared metrics URL to discover webURL from, if any
 }
 
-// New is the composition root: it reads config from the environment, builds the
-// shared dependencies, registers every parser whose config is present (skipping
-// the rest), and returns a ready-to-run Bot. It errors if the token is missing
-// or no parser is configured.
-func New() (*Bot, error) {
-	token := os.Getenv("TELEGRAM_BOT_TOKEN")
-	if token == "" {
-		return nil, fmt.Errorf("TELEGRAM_BOT_TOKEN is required")
-	}
-	subsFile := envOr("SUBSCRIBERS_FILE", "subscribers.json")
-	bootstrapChat := os.Getenv("TELEGRAM_CHAT_ID")
+// New is the composition root: it takes the loaded config, builds the shared
+// dependencies, registers every parser whose config is usable (skipping the
+// rest), and returns a ready-to-run Bot. It errors if no parser is configured.
+func New(cfg *config.Config) (*Bot, error) {
+	log := logger()
+	token := cfg.Telegram.Token
 
-	reg := subs.New(subsFile)
+	reg := subs.New(cfg.Telegram.SubscribersFile)
 	tgc := &tg.Telegram{Token: token, HTTP: &http.Client{Timeout: 20 * time.Second}}
 
 	// Register parsers. A parser whose config is missing/invalid is skipped with
 	// a warning so the others still run — parsers are independent.
 	// DISABLED_PARSERS (comma-separated names) turns a parser off even when its
 	// config is present.
-	disabled := map[string]bool{}
-	for _, n := range strings.Split(os.Getenv("DISABLED_PARSERS"), ",") {
-		if n = strings.ToLower(strings.TrimSpace(n)); n != "" {
-			disabled[n] = true
-		}
-	}
+	disabled := cfg.Parsers.Disabled
 	parsers := map[string]parser.Parser{}
 	if disabled["nike"] {
-		log.Printf("nike parser disabled via DISABLED_PARSERS")
-	} else if p, err := nike.New(reg, tgc); err != nil {
-		log.Printf("nike parser disabled: %v", err)
+		log.Info("nike parser disabled via DISABLED_PARSERS")
+	} else if p, err := nike.New(cfg.Nike, reg, tgc); err != nil {
+		log.Warn("nike parser disabled", "err", err)
 	} else {
 		parsers[p.Name()] = p
 	}
 	var grw *gr.Watcher
 	if disabled["gr"] {
-		log.Printf("gr parser disabled via DISABLED_PARSERS")
-	} else if p, err := gr.New(reg, tgc); err != nil {
-		log.Printf("gr parser disabled: %v", err)
+		log.Info("gr parser disabled via DISABLED_PARSERS")
+	} else if p, err := gr.New(cfg.GR, reg, tgc); err != nil {
+		log.Warn("gr parser disabled", "err", err)
 	} else {
 		parsers[p.Name()] = p
 		grw = p
@@ -83,9 +74,9 @@ func New() (*Bot, error) {
 	}
 
 	// Optional bootstrap subscriber from .env (legacy single-chat setups).
-	if bootstrapChat != "" {
+	if chat := cfg.Telegram.BootstrapChatID; chat != "" {
 		for n := range parsers {
-			reg.Subscribe(bootstrapChat, n)
+			reg.Subscribe(chat, n)
 		}
 	}
 
@@ -95,13 +86,12 @@ func New() (*Bot, error) {
 	// Optional Telegram Mini App: needs a public HTTPS URL that fronts the local
 	// listener (WEBAPP_ADDR) — either fixed (WEBAPP_URL, e.g. a reverse proxy) or
 	// discovered from a cloudflared quick tunnel (WEBAPP_TUNNEL_METRICS).
-	webURL := os.Getenv("WEBAPP_URL")
-	metrics := os.Getenv("WEBAPP_TUNNEL_METRICS")
+	webURL, metrics := cfg.WebApp.URL, cfg.WebApp.TunnelMetrics
 	if webURL != "" || metrics != "" {
 		if grw == nil {
-			log.Printf("webapp disabled: Mini App is configured but the gr parser is not")
+			log.Warn("webapp disabled: Mini App is configured but the gr parser is not")
 		} else {
-			b.web = webapp.New(envOr("WEBAPP_ADDR", ":8090"), token, grw)
+			b.web = webapp.New(cfg.WebApp.Addr, token, grw)
 			if webURL != "" {
 				b.webURL.Store(webURL)
 			} else {
@@ -114,6 +104,8 @@ func New() (*Bot, error) {
 	return b, nil
 }
 
+func logger() *slog.Logger { return platformlog.For("bot") }
+
 // Run starts each parser's independent poll loop and then blocks on the single
 // Telegram command listener until ctx is cancelled.
 func (b *Bot) Run(ctx context.Context) {
@@ -125,10 +117,10 @@ func (b *Bot) Run(ctx context.Context) {
 		if b.tunnelMetrics != "" {
 			go b.watchTunnel(ctx, b.tunnelMetrics)
 		} else if err := b.tg.SetMenuButton("🚆 Trains", b.appURL()); err != nil {
-			log.Printf("menu button: %v", err)
+			logger().Warn("menu button", "err", err)
 		}
 	}
-	log.Printf("started with parsers: %s", strings.Join(b.sortedNames(), ", "))
+	logger().Info("started", "parsers", strings.Join(b.sortedNames(), ", "))
 	b.tg.Listen(ctx, b.dispatch)
 }
 
@@ -137,7 +129,7 @@ func (b *Bot) Run(ctx context.Context) {
 func (b *Bot) runSafe(ctx context.Context, p parser.Parser) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("parser %q panicked: %v", p.Name(), r)
+			logger().Error("parser panicked", "parser", p.Name(), "panic", r)
 		}
 	}()
 	p.Run(ctx)
@@ -238,11 +230,4 @@ func (b *Bot) sortedNames() []string {
 	}
 	sort.Strings(names)
 	return names
-}
-
-func envOr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
 }

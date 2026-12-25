@@ -10,12 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"log"
 	"net/http"
 	"strconv"
 	"time"
 
 	"jarvis-bot/internal/gr"
+	platformlog "jarvis-bot/internal/platform/log"
 )
 
 //go:embed static
@@ -57,11 +57,12 @@ func (s *Server) Run(ctx context.Context) {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		srv.Shutdown(shutdownCtx)
+		_ = srv.Shutdown(shutdownCtx)
 	}()
-	log.Printf("[webapp] listening on %s", s.addr)
+	logger := platformlog.For("webapp")
+	logger.Info("listening", "addr", s.addr)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Printf("[webapp] server error: %v", err)
+		logger.Error("server error", "err", err)
 	}
 }
 
@@ -156,7 +157,7 @@ func (s *Server) handleSearchCheck(w http.ResponseWriter, r *http.Request, chatI
 
 func jsonOK(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(w).Encode(v) // client went away; nothing to do
 }
 
 func jsonError(w http.ResponseWriter, code int, msg string) {

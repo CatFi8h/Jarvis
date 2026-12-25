@@ -74,7 +74,10 @@ func newStore(path string) *store {
 func (st *store) save() {
 	data, err := json.MarshalIndent(storeFile{NextID: st.nextID, Searches: st.list}, "", "  ")
 	if err == nil {
-		os.WriteFile(st.path, data, 0o644)
+		err = os.WriteFile(st.path, data, 0o644)
+	}
+	if err != nil {
+		logger().Error("saving searches failed", "path", st.path, "err", err)
 	}
 }
 

@@ -186,7 +186,7 @@ func (w *Watcher) searchView(s *Search) SearchView {
 		DepTime:    s.DepTime,
 		LastResult: res,
 		Available:  s.Available,
-		BookURL:    w.cfg.bookURL(s.FromCode, s.ToCode, s.Date),
+		BookURL:    bookURL(w.cfg, s.FromCode, s.ToCode, s.Date),
 	}
 }
 

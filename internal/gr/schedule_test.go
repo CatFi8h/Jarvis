@@ -66,9 +66,9 @@ func newMergeWatcher(t *testing.T) *Watcher {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/schedules":
-			w.Write(sched)
+			_, _ = w.Write(sched)
 		default:
-			w.Write(rides)
+			_, _ = w.Write(rides)
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -140,7 +140,7 @@ func TestMergedTrainsOriginLabel(t *testing.T) {
 	// Schedule-only international entry (empty ticket-search) → origin set.
 	w := newMergeWatcher(t)
 	srvEmpty := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		rw.Write([]byte("[[]]"))
+		_, _ = rw.Write([]byte("[[]]"))
 	}))
 	defer srvEmpty.Close()
 	w.cfg.APIEndpoint = srvEmpty.URL

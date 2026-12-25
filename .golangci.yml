@@ -1,0 +1,20 @@
+# golangci-lint v2 config. Run with `make lint`.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - govet
+    - staticcheck
+    - errcheck
+    - ineffassign
+    - unused
+  exclusions:
+    # Unchecked Close/Fprintf/Encode etc. on HTTP bodies and writers are the
+    # usual stdlib idiom here; don't flag them.
+    presets:
+      - std-error-handling
+
+formatters:
+  enable:
+    - gofmt

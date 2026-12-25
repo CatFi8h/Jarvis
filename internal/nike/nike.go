@@ -7,14 +7,14 @@
 //	GET https://api.nike.com/discover/product_details_availability/v1/
 //	    marketplace/{mp}/language/{lang}/consumerChannelId/{ch}/groupKey/{key}
 //
-// Config (env vars):
+// Config (env vars, read by internal/platform/config):
 //
 //	GROUP_KEY       required, e.g. GbnAW5Hb (last path segment of the URL in DevTools)
 //	STYLE_COLOR     required, e.g. IF2857-600 (matched against productCode)
 //	TARGET_SIZES    required, comma-separated labels e.g. "10,10.5", or "*" for all
 //	MARKETPLACE     default US
 //	LANGUAGE        default en
-//	POLL_INTERVAL   default 10m
+//	POLL_INTERVAL   default 10m (Go duration or bare minutes)
 //	NOTIFY_ON_START default true
 package nike
 
@@ -24,16 +24,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"math/rand"
 	"net/http"
 	"net/url"
-	"os"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	cfgpkg "jarvis-bot/internal/platform/config"
+	platformlog "jarvis-bot/internal/platform/log"
 	"jarvis-bot/internal/subs"
 	"jarvis-bot/internal/tg"
 )
@@ -50,57 +51,21 @@ const (
 
 // ---------- config ----------
 
-type config struct {
-	GroupKey      string
-	StyleColor    string
-	TargetSizes   map[string]bool // nil means all sizes
-	Marketplace   string
-	Language      string
-	Interval      time.Duration
-	NotifyOnStart bool
-}
+type config = cfgpkg.Nike
 
-func loadConfig() (config, error) {
-	c := config{
-		GroupKey:      os.Getenv("GROUP_KEY"),
-		StyleColor:    strings.ToUpper(os.Getenv("STYLE_COLOR")),
-		Marketplace:   envOr("MARKETPLACE", "US"),
-		Language:      envOr("LANGUAGE", "en"),
-		NotifyOnStart: envOr("NOTIFY_ON_START", "true") == "true",
+// validate reports the first missing required setting. Missing Nike config
+// isn't a process-level error (the bot just skips this parser), so it's checked
+// here rather than in internal/platform/config.
+func validate(c config) error {
+	switch {
+	case c.GroupKey == "":
+		return errors.New("GROUP_KEY is required (e.g. GbnAW5Hb)")
+	case c.StyleColor == "":
+		return errors.New("STYLE_COLOR is required (e.g. IF2857-600)")
+	case c.TargetSizesRaw == "":
+		return errors.New(`TARGET_SIZES is required (e.g. "10,10.5" or "*")`)
 	}
-	if c.GroupKey == "" {
-		return c, errors.New("GROUP_KEY is required (e.g. GbnAW5Hb)")
-	}
-	if c.StyleColor == "" {
-		return c, errors.New("STYLE_COLOR is required (e.g. IF2857-600)")
-	}
-
-	sizes := envOr("TARGET_SIZES", "")
-	if sizes == "" {
-		return c, errors.New(`TARGET_SIZES is required (e.g. "10,10.5" or "*")`)
-	}
-	if sizes != "*" {
-		c.TargetSizes = map[string]bool{}
-		for _, s := range strings.Split(sizes, ",") {
-			if s = strings.TrimSpace(s); s != "" {
-				c.TargetSizes[s] = true
-			}
-		}
-	}
-
-	iv, err := time.ParseDuration(envOr("POLL_INTERVAL", "10m"))
-	if err != nil {
-		return c, fmt.Errorf("bad POLL_INTERVAL: %w", err)
-	}
-	c.Interval = iv
-	return c, nil
-}
-
-func envOr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
+	return nil
 }
 
 // ---------- Nike API types ----------
@@ -180,9 +145,8 @@ type Monitor struct {
 // New builds the Nike monitor, loading its config from the environment. It
 // returns nil (with error) if required config is missing, so the bot can skip
 // this parser and still run others.
-func New(reg *subs.Registry, t *tg.Telegram) (*Monitor, error) {
-	cfg, err := loadConfig()
-	if err != nil {
+func New(cfg cfgpkg.Nike, reg *subs.Registry, t *tg.Telegram) (*Monitor, error) {
+	if err := validate(cfg); err != nil {
 		return nil, err
 	}
 	return &Monitor{
@@ -244,7 +208,7 @@ func (m *Monitor) poll(ctx context.Context) {
 	if err != nil {
 		m.failures++
 		m.lastResult = "fetch error: " + err.Error()
-		log.Printf("[nike] poll failed (%d in a row): %v", m.failures, err)
+		logger().Warn("poll failed", "in_a_row", m.failures, "err", err)
 		firedWarn := m.failures >= maxConsecutiveFailures && !m.warned
 		if firedWarn {
 			m.warned = true
@@ -269,7 +233,7 @@ func (m *Monitor) poll(ctx context.Context) {
 		style, label := m.cfg.StyleColor, m.targetsLabel()
 		summary := summarize(statuses, m.watched)
 		m.mu.Unlock()
-		log.Printf("[nike] baseline: %s", strings.ReplaceAll(summary, "\n", " | "))
+		logger().Info("baseline", "stock", strings.ReplaceAll(summary, "\n", " | "))
 		if notifyOnStart {
 			m.broadcast(fmt.Sprintf("👟 Monitoring %s\nWatching sizes: %s\nCurrent stock:\n%s", style, label, summary))
 		}
@@ -300,7 +264,7 @@ func (m *Monitor) poll(ctx context.Context) {
 	}
 	if len(gone) > 0 {
 		sort.Strings(gone)
-		log.Printf("[nike] went out of stock: %s", strings.Join(gone, ", "))
+		logger().Info("went out of stock", "sizes", strings.Join(gone, ", "))
 	}
 }
 
@@ -316,20 +280,22 @@ func (m *Monitor) snapshot(ctx context.Context) string {
 
 // Run is the independent poll loop: immediate check, then jittered interval.
 func (m *Monitor) Run(ctx context.Context) {
-	log.Printf("[nike] watching group %s / style %s, sizes: %s, every %s",
-		m.cfg.GroupKey, m.cfg.StyleColor, m.targetsLabel(), m.cfg.Interval)
+	logger().Info("watching", "group", m.cfg.GroupKey, "style", m.cfg.StyleColor,
+		"sizes", m.targetsLabel(), "interval", m.cfg.Interval.String())
 	m.poll(ctx)
 	for {
 		jitter := time.Duration(rand.Int63n(int64(m.cfg.Interval)/5)) - m.cfg.Interval/10
 		select {
 		case <-ctx.Done():
-			log.Println("[nike] shutting down")
+			logger().Info("shutting down")
 			return
 		case <-time.After(m.cfg.Interval + jitter):
 			m.poll(ctx)
 		}
 	}
 }
+
+func logger() *slog.Logger { return platformlog.For(name) }
 
 // Handle processes /nike_<action> commands for one chat.
 func (m *Monitor) Handle(chatID, action, args string) string {

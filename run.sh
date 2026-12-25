@@ -39,7 +39,7 @@ fg() {
   [[ -f .env ]] || { echo "no .env — cp .env.example .env and fill it in" >&2; exit 1; }
 
   echo "building…"
-  go build -o "$BIN" .
+  go build -o "$BIN" ./cmd/jarvis
 
   # Globals, not locals: the EXIT trap runs after fg has returned.
   cf_pid="" bot_pid=""
