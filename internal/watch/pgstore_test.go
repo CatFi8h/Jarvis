@@ -18,6 +18,7 @@ import (
 	grprov "jarvis-bot/internal/providers/gr"
 	"jarvis-bot/internal/store"
 	"jarvis-bot/internal/store/storetest"
+	"jarvis-bot/internal/tg"
 	"jarvis-bot/internal/watch"
 )
 
@@ -56,11 +57,11 @@ type sentMsgs struct {
 	got map[string][]string
 }
 
-func (s *sentMsgs) Send(_ context.Context, chatID, text string) error {
+func (s *sentMsgs) SendMessage(_ context.Context, chatID, text string, _ tg.SendOpts) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.got[chatID] = append(s.got[chatID], text)
-	return nil
+	return 1, nil
 }
 
 func TestSchedulerOnPostgres(t *testing.T) {
@@ -84,11 +85,11 @@ func TestSchedulerOnPostgres(t *testing.T) {
 	// Three users watch N804 on the same route+date; one of them is muted.
 	date := time.Now().AddDate(0, 0, 2).Format("2006-01-02")
 	for _, chat := range []string{"10", "20", "30"} {
-		if got := app.Handle(chat, "search", "tb "+date+" 804"); !strings.Contains(got, "started") {
+		if got := app.Handle("en", chat, "search", "tb "+date+" 804"); !strings.Contains(got, "started") {
 			t.Fatalf("search for %s: %q", chat, got)
 		}
 	}
-	_ = app.Handle("30", "stop", "")
+	_ = app.Handle("en", "30", "stop", "")
 	before := fx.requests.Load() // the three immediate checks
 
 	tick := func(d time.Duration) { now = now.Add(d); sched.Tick(ctx) }
@@ -129,7 +130,8 @@ func TestSchedulerOnPostgres(t *testing.T) {
 
 	// The temporary sender delivers the queued alerts to the owners only.
 	sent := &sentMsgs{got: map[string][]string{}}
-	if n := notify.NewDirectSender(store.NewNotifications(d.Pool), sent).Flush(ctx); n != 2 {
+	sender := notify.New(store.NewOutbox(d.Pool), sent, nil)
+	if n, _ := sender.Flush(ctx); n != 2 {
 		t.Fatalf("sent %d notifications, want 2: %v", n, sent.got)
 	}
 	for _, chat := range []string{"10", "20"} {
@@ -140,12 +142,12 @@ func TestSchedulerOnPostgres(t *testing.T) {
 	if len(sent.got["30"]) != 0 {
 		t.Fatalf("muted chat got %q", sent.got["30"])
 	}
-	if n := notify.NewDirectSender(store.NewNotifications(d.Pool), sent).Flush(ctx); n != 0 {
+	if n, _ := sender.Flush(ctx); n != 0 {
 		t.Fatalf("re-sent %d notifications", n)
 	}
 
 	// /gr_list shows the persisted result.
-	if l := app.Handle("10", "list", ""); !strings.Contains(l, "no seats (sold out)") {
+	if l := app.Handle("en", "10", "list", ""); !strings.Contains(l, "no seats (sold out)") {
 		t.Fatalf("list: %q", l)
 	}
 }

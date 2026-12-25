@@ -12,8 +12,11 @@ framework** (`internal/watch`) runs one scheduler over several **providers**
 state is in Postgres: a chat is a `users` row (users.telegram_id = chat id), a
 GR search or Nike subscription is a `watches` row, every poll is a `poll_runs`
 row, seat changes go to `seat_snapshots`, and alerts are `notifications` rows
-sent by a (temporary, until T05) direct sender. GR also has a Telegram **Mini
-App** (button UI) served by an embedded HTTP server.
+sent by the outbox sender (`internal/notify`) with rate limits and action
+buttons. The bot speaks **en / ru / ka** (`internal/i18n`, per-user
+`users.lang`). Only the instance holding a Postgres advisory lock runs the
+Telegram listener, scheduler and sender; every instance serves the GR **Mini
+App** (button UI) over HTTP.
 
 Providers today:
 
@@ -46,8 +49,8 @@ Intervals and limits are `app_settings`, not env: `<provider>.check_interval`
 cmd/jarvis/main.go       entrypoint: load .env, then subcommand
                            serve (default): config.FromEnv() (warns about
                              obsolete env vars), log.Setup(), db.Open,
-                             migrate up if MIGRATE_ON_START, bot.New(cfg), Run
-                             until SIGINT/SIGTERM, close pool
+                             migrate up if MIGRATE_ON_START, bot.New(cfg, pool),
+                             Run until SIGINT/SIGTERM, close pool
                            migrate up|down|status: config.MigrateFromEnv() (DB +
                              Log only, no token needed)
                            import-json [--subscribers F] [--searches F] [--dry-run]:
@@ -71,18 +74,24 @@ internal/
                          all errors; Load(lookup) for tests, FromEnv() for main,
                          LoadMigrate/MigrateFromEnv, TestDatabaseURL()
   platform/db/           pgx pool: Open (ping retry up to 30 s), SQL(pool) →
-                         *sql.DB for goose (closing it leaves the pool open)
+                         *sql.DB for goose (closing it leaves the pool open);
+                         leader.go RunAsLeader: pg_try_advisory_lock on a
+                         dedicated conn, followers retry every 10 s, ping
+                         detects a lost lock
   store/
     migrate.go           MigrateUp / MigrateDown / MigrateDownTo / Status (goose
                          Provider API over the embedded FS)
     migrations/          goose SQL files, embedded (0001_init.sql = full Phase 1
                          schema + app_settings seed; 0002_chat_prefs.sql =
                          users.gr_subscribed/gr_muted/gr_heartbeat_off,
-                         watches.warned_not_found; 0003 = nike settings)
+                         watches.warned_not_found; 0003 = nike settings;
+                         0004 = watches.last_result_key/args,
+                         notifications.next_attempt_at)
     queries/             sqlc SQL (users, watches, polls, notifications, app_settings)
     users.go             Users repo: UpsertFromTelegram (lang only on insert),
                          Ensure, ByID, ByTelegramID, SetLang, TouchLastSeen,
-                         MarkBlockedBot, GR prefs + GRTargets, ImportLegacy
+                         MarkBlockedBot, Unblock (+ resume paused watches),
+                         GR prefs + GRTargets, ImportLegacy
     watches.go           Watches repo (all user-scoped): Create, Get, ListActive*,
                          CountActiveByUser, Cancel, CancelAll, ExpireBefore,
                          UpdateResult, SetLastAlert, SetWarned, SetMuted, …;
@@ -91,8 +100,11 @@ internal/
                          flags incl. users.gr_*) for the scheduler only
     polls.go             Polls repo: poll_runs insert/count, latest snapshot per
                          (train, class), snapshot insert
-    notifications.go     Notifications repo: Insert, Pending, MarkSent,
-                         MarkAttempt (failed after N)
+    notifications.go     Notifications repo (Insert) + Outbox.Process: claims due
+                         pending rows FOR UPDATE SKIP LOCKED in one tx and
+                         applies Sent/Retry/Defer/Fail/Blocked outcomes
+                         (Blocked = blocked_bot_at + pause watches + fail
+                         the user's pending rows)
     settings.go          Settings repo: GetSetting[T], Set; 30 s read cache
     repo.go              ErrNotFound, DBTX (pool or tx)
     storedb/             sqlc-generated code — DO NOT EDIT, `make sqlc`
@@ -100,13 +112,19 @@ internal/
                          migrated, dropped on cleanup; skips if unset
   platform/log/          slog setup (LOG_FORMAT text|json, LOG_LEVEL); For(name)
                          = default logger with component attr
-  bot/bot.go             composition root: takes *config.Config + DB, builds tg
+  bot/bot.go             composition root: takes *config.Config + pool, builds tg
                          client + repos, enabled providers (DISABLED_PROVIDERS),
-                         one watch.Scheduler, notify.DirectSender, command
-                         handlers (bot.Commands: Name/Handle/StatusLine);
-                         dispatch (upserts the sender's users row in private
-                         chats), /start /help /status /app; Run starts
-                         scheduler + sender, waits ≤5 s for them on shutdown
+                         one watch.Scheduler, notify.Sender, command handlers
+                         (bot.Commands: Name/Handle(lang,…)/StatusLine(lang,…));
+                         Run: Mini App on every instance, lead() under the
+                         leader lock (command menus, menu button / tunnel,
+                         scheduler, sender, Listen)
+  bot/commands.go        dispatch (upserts the sender in private chats, unblocks
+                         returning users, picks reply language), /start
+                         (welcome + Open app), /help, /status, /lang [en|ru|ka]
+                         + picker, callbacks stop:<id> (owner-checked, cancels
+                         + edits the alert) and lang:<code>, setMyCommands per
+                         language
   bot/tunnel.go          discovers the quick-tunnel URL from cloudflared's
                          metrics /quicktunnel, re-checks every minute
   watch/
@@ -124,7 +142,8 @@ internal/
     limits.go            token bucket per provider (<provider>.max_rps, burst =
                          max(1, rate)), circuit breaker (5 failures → open 5 min,
                          half-open trial), per-target backoff (×2, cap 15 min)
-    pgstore.go           Postgres Store adapter + SettingsFrom (app_settings)
+    pgstore.go           Postgres Store adapter (+ notification Payload{msg,
+                         link}) and SettingsFrom (app_settings)
   providers/gr/          gr.com.ge provider: request building (default POST /
                          API_URL / API_CURL_FILE overrides), ride parsing,
                          findRide/diagnose, Poll/Match/Renderer, schedule.go
@@ -132,12 +151,20 @@ internal/
                          with seats), stations/ParseDirection/RouteLabel;
                          testdata/ = real captured responses
   providers/nike/        Nike provider (discover availability API); testdata/
-  notify/direct.go       TEMPORARY sender (until T05): pending notifications →
-                         tg.Send, mark sent / count attempts
-  tg/tg.go               minimal Telegram Bot API client (Send → error, SendTo, Broadcast,
-                         SendWebAppButton, SetMenuButton, long-poll Listen →
-                         Message{ChatID, From{ID, Username, FirstName,
-                         LanguageCode}, Cmd, Args})
+  notify/sender.go       outbox sender: 25 msg/s global, 1 msg/s per chat (not
+                         ready → Defer), 429 → pause for retry_after, 5xx/net →
+                         backoff (failed after 5), 403 → Blocked, other 4xx →
+                         Fail; renders payload in users.lang (HTML), alert
+                         buttons 🎟 Book (link) / ⏹ Stop (stop:<id>) / 📱 Open app
+  i18n/                  catalogs locales/{en,ru,ka}.json, named {placeholders},
+                         nested messages (Msg{Key,Args}, also after JSON round
+                         trip), T / Render / RenderHTML (escapes args only);
+                         test enforces identical keys + placeholders
+  tg/tg.go               Bot API client: SendMessage (HTML, inline keyboard),
+                         EditMessageText, AnswerCallbackQuery, SetMyCommands,
+                         SetMenuButton, APIError{Code, RetryAfter}, Escape;
+                         Listen → Update{Message | Callback{ID, From, ChatID,
+                         MessageID, Data}}; APIBase for fake servers in tests
   importjson/            one-time import of subscribers.json + gr_searches.json
                          (one tx, idempotent, dry-run = rollback)
   nike/nike.go           /nike_* commands (App) over the scheduler
@@ -161,8 +188,16 @@ internal/
 ## Key flows
 
 - **Command dispatch** (`bot.dispatch`): global commands first (`start`, `help`,
-  `app`, `trains`, `status`); otherwise split `cmd` on the first `_` →
-  `commands[name].Handle(chatID, action, args)`. Empty reply = unknown command.
+  `app`, `trains`, `status`, `lang`); otherwise split `cmd` on the first `_` →
+  `commands[name].Handle(lang, chatID, action, args)`. Empty reply = unknown command.
+- **Languages**: every user-facing string is a key in `internal/i18n/locales/*.json`
+  (en is the source; ru/ka must have the same keys and placeholders). Stored
+  texts are messages, not strings: `watches.last_result_key/args` and
+  notification payloads `{"msg":{"key","args"},"link"}` are rendered per reader.
+  The Mini App API still answers in English (T09).
+- **Leader**: `db.RunAsLeader` — only the lock holder long-polls Telegram, runs
+  the scheduler and sender; a standby takes over within ~10 s when the leader's
+  DB session ends.
 - **Polling** (`watch.Scheduler`): one request per (provider, target) per
   interval no matter how many users watch it. A target is skipped while not
   due, while the provider's breaker is open, or when the rate limiter has no
@@ -172,8 +207,9 @@ internal/
   muted, or for gr the user's `gr_muted` / not `gr_subscribed`). "Train not
   found" warns once (`warned_not_found`). Expiry and heartbeats
   (`heartbeat_every`, one summary per user, skips heartbeat-off) are
-  notifications too. Everything lands in `notifications` (payload `{"text": …}`)
-  and `notify.DirectSender` sends it.
+  notifications too. Everything lands in `notifications` and `notify.Sender`
+  sends it (see notify/sender.go for limits and error handling). The Stop
+  button cancels the watch only if the presser owns it.
 - **Persistence**: command packages depend on their own `Store` interface; production
   adapters (`gr.DBStore`, `nike.DBStore`) wrap the `internal/store` repos. Every
   call gets its own ≤10 s context; a storage error is logged and the user gets
@@ -255,7 +291,8 @@ entry in `.env.example` with a comment, and README if user-facing.
   consuming package and fake it in tests; DB tests cover the adapter.
 - Logging via `log/slog` with attributes, never `fmt.Sprintf` into the
   message; get a logger with `platformlog.For("<component>")`. Never log tokens,
-  initData or session ids. User-facing text is emoji-led, short, English.
+  initData or session ids. User-facing text is emoji-led and short, and always
+  goes through `i18n` (add the key to en, ru and ka).
 - Comments explain *why* (package docs at top of each file are thorough — keep
   that style). Stdlib-first; don't add dependencies without a reason.
 - Tests are table/fixture style against real captured responses in
@@ -284,13 +321,12 @@ and must be updated as tasks land.
 
 ## Known gaps / current state (as of 2026-12-25)
 
-- Notification sending is the temporary `notify.DirectSender` (no per-chat
-  rate limit, no blocked-user handling, no buttons, English only) — T05.
-- No leader lock yet: never run two instances on one database (double polls
-  and double alerts) — T05.
+- Station/train names from gr.com.ge and the watch label ("#12 Tbilisi→Batumi
+  …") are not translated; ka/ru catalogs were written by the engineer, not a
+  native speaker.
+- Mini App UI/API is English only (T08/T09).
 - Search ids are global watch ids (renumbered by the import).
-- No tests for the `nike` commands package or `tg`; `bot` only covers user
-  recording.
+- No tests for the `nike` commands package.
 - Nike is still configured process-wide via env (one product for all chats);
   roadmap is per-chat `/nike_watch` like GR.
 - Mini App covers GR only. Quick-tunnel URL changes on every tunnel restart

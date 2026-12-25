@@ -25,15 +25,16 @@ type AuditLog struct {
 }
 
 type Notification struct {
-	ID        int64           `json:"id"`
-	UserID    int64           `json:"user_id"`
-	WatchID   *int64          `json:"watch_id"`
-	Kind      string          `json:"kind"`
-	Payload   json.RawMessage `json:"payload"`
-	Status    string          `json:"status"`
-	Attempts  int32           `json:"attempts"`
-	SentAt    *time.Time      `json:"sent_at"`
-	CreatedAt time.Time       `json:"created_at"`
+	ID            int64           `json:"id"`
+	UserID        int64           `json:"user_id"`
+	WatchID       *int64          `json:"watch_id"`
+	Kind          string          `json:"kind"`
+	Payload       json.RawMessage `json:"payload"`
+	Status        string          `json:"status"`
+	Attempts      int32           `json:"attempts"`
+	SentAt        *time.Time      `json:"sent_at"`
+	CreatedAt     time.Time       `json:"created_at"`
+	NextAttemptAt time.Time       `json:"next_attempt_at"`
 }
 
 type PollRun struct {
@@ -99,4 +100,6 @@ type Watch struct {
 	ExpiresOn      *time.Time      `json:"expires_on"`
 	CreatedAt      time.Time       `json:"created_at"`
 	WarnedNotFound bool            `json:"warned_not_found"`
+	LastResultKey  *string         `json:"last_result_key"`
+	LastResultArgs []byte          `json:"last_result_args"`
 }

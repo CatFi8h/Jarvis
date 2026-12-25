@@ -68,7 +68,7 @@ func TestImport(t *testing.T) {
 
 	// /gr_list renders the imported searches (no network needed for list).
 	w := gr.New(grprov.New(config.GR{}), st, nil)
-	out := w.Handle("111", "list", "")
+	out := w.Handle("en", "111", "list", "")
 	for _, want := range []string{"Your active searches (2)", "Tbilisi→Batumi 2030-01-15 N803 @ 07:45", "Batumi→Tbilisi 2030-01-16 @ 14:00"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("/gr_list missing %q:\n%s", want, out)

@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"jarvis-bot/internal/i18n"
 )
 
 // Params is a provider's parsed watches.params (a pointer to its own struct).
@@ -41,11 +43,23 @@ type Observation struct {
 // MatchResult is a watch evaluated against an observation.
 type MatchResult struct {
 	Available bool
-	Summary   string // one line for lists; stored as watches.last_result
-	Details   any    // provider-specific (e.g. gr.MatchDetails)
-	// Warning, when set, is a problem the owner should hear about once (e.g.
-	// "train not in the results"); cleared when the watch matches again.
-	Warning string
+	// Msg is the one-line result for lists, translatable; it is stored as
+	// watches.last_result_key/args, and its English rendering as last_result.
+	Msg     i18n.Msg
+	Summary string // English text; derived from Msg when empty
+	Details any    // provider-specific (e.g. gr.MatchDetails)
+	Link    string // where to act on it (e.g. the booking page), for buttons
+	// Warning, when Key is set, is a problem the owner should hear about once
+	// (e.g. "train not in the results"); cleared when the watch matches again.
+	Warning i18n.Msg
+}
+
+// EnglishSummary is Summary, or Msg rendered in English.
+func (m MatchResult) EnglishSummary() string {
+	if m.Summary != "" || m.Msg.Key == "" {
+		return m.Summary
+	}
+	return i18n.Render("en", m.Msg)
 }
 
 // Provider polls targets and matches watches.
@@ -57,12 +71,13 @@ type Provider interface {
 	Match(p Params, o Observation) MatchResult
 }
 
-// Renderer gives user-facing texts for a provider's notifications. Providers
-// that don't implement it get generic texts.
+// Renderer gives the translatable messages for a provider's notifications.
+// Providers that don't implement it get generic ones. Label is a plain
+// (language-neutral) one-line description, e.g. "#12 Tbilisi→Batumi 2027-01-15 N803".
 type Renderer interface {
-	AlertText(watchID int64, p Params, m MatchResult) string
-	WarningText(watchID int64, p Params, m MatchResult) string
-	ExpiredText(watchID int64, p Params) string
+	AlertMsg(watchID int64, p Params, m MatchResult) i18n.Msg
+	WarningMsg(watchID int64, p Params, m MatchResult) i18n.Msg
+	ExpiredMsg(watchID int64, p Params) i18n.Msg
 	Label(watchID int64, p Params) string
 }
 
@@ -97,14 +112,14 @@ func (r *Registry) Names() []string {
 
 type genericRenderer struct{ name string }
 
-func (g genericRenderer) AlertText(id int64, _ Params, m MatchResult) string {
-	return fmt.Sprintf("✅ %s watch #%d: %s", g.name, id, m.Summary)
+func (g genericRenderer) AlertMsg(id int64, _ Params, m MatchResult) i18n.Msg {
+	return i18n.M("watch.alert", "provider", g.name, "id", id, "summary", m.Msg)
 }
-func (g genericRenderer) WarningText(id int64, _ Params, m MatchResult) string {
-	return fmt.Sprintf("⚠️ %s watch #%d: %s", g.name, id, m.Warning)
+func (g genericRenderer) WarningMsg(id int64, _ Params, m MatchResult) i18n.Msg {
+	return i18n.M("watch.warning", "provider", g.name, "id", id, "detail", m.Warning)
 }
-func (g genericRenderer) ExpiredText(id int64, _ Params) string {
-	return fmt.Sprintf("🗓 %s watch #%d expired.", g.name, id)
+func (g genericRenderer) ExpiredMsg(id int64, _ Params) i18n.Msg {
+	return i18n.M("watch.expired", "provider", g.name, "id", id)
 }
 func (g genericRenderer) Label(id int64, _ Params) string { return fmt.Sprintf("#%d %s", id, g.name) }
 

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"jarvis-bot/internal/i18n"
 )
 
 // A cloudflared quick tunnel gets a new random *.trycloudflare.com hostname on
@@ -75,7 +77,7 @@ func (b *Bot) watchTunnel(ctx context.Context, metricsURL string) {
 		}
 		b.webURL.Store(u)
 		logger().Info("tunnel: Mini App URL changed", "url", u)
-		if err := b.tg.SetMenuButton("🚆 Trains", u); err != nil {
+		if err := b.tg.SetMenuButton(i18n.T(i18n.Default, "menu.button"), u); err != nil {
 			logger().Warn("menu button", "err", err)
 		}
 	}

@@ -21,30 +21,30 @@ func TestDBStoreRestartAndScoping(t *testing.T) {
 	a.store = newStore()
 
 	date := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
-	if got := a.Handle("10", "search", "tb "+date+" 804"); !strings.Contains(got, "started") {
+	if got := a.Handle("en", "10", "search", "tb "+date+" 804"); !strings.Contains(got, "started") {
 		t.Fatalf("search: %q", got)
 	}
-	_ = a.Handle("30", "search", "tb "+date+" 804")
-	_ = a.Handle("30", "stop", "")
-	_ = a.Handle("10", "heartbeat_off", "")
+	_ = a.Handle("en", "30", "search", "tb "+date+" 804")
+	_ = a.Handle("en", "30", "stop", "")
+	_ = a.Handle("en", "10", "heartbeat_off", "")
 
 	b, _ := newTestApp(t, nil)
 	b.store = newStore()
-	if l := b.Handle("10", "list", ""); !strings.Contains(l, "N804") {
+	if l := b.Handle("en", "10", "list", ""); !strings.Contains(l, "N804") {
 		t.Fatalf("after restart /gr_list = %q", l)
 	}
-	if s := b.StatusLine("10"); !strings.Contains(s, "alerts: on | heartbeat: off") {
+	if s := b.StatusLine("en", "10"); !strings.Contains(s, "alerts: on | heartbeat: off") {
 		t.Fatalf("chat 10 prefs after restart: %q", s)
 	}
-	if s := b.StatusLine("30"); !strings.Contains(s, "alerts: off") {
+	if s := b.StatusLine("en", "30"); !strings.Contains(s, "alerts: off") {
 		t.Fatalf("chat 30 should stay muted: %q", s)
 	}
 
 	l10, _ := b.store.ChatSearches(context.Background(), "10")
-	if got := b.Handle("30", "cancel", itoa(l10[0].ID)); !strings.Contains(got, "not found") {
+	if got := b.Handle("en", "30", "cancel", itoa(l10[0].ID)); !strings.Contains(got, "not found") {
 		t.Fatalf("chat 30 cancelled chat 10's search: %q", got)
 	}
-	if got := b.Handle("30", "cancel", "all"); !strings.Contains(got, "Cancelled 1") {
+	if got := b.Handle("en", "30", "cancel", "all"); !strings.Contains(got, "Cancelled 1") {
 		t.Fatalf("chat 30 cancel all: %q", got)
 	}
 	if l, _ := b.store.ChatSearches(context.Background(), "10"); len(l) != 1 {

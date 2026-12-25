@@ -162,9 +162,20 @@ func (r *Watches) ExpireBefore(ctx context.Context, day time.Time) ([]Watch, err
 	return out, nil
 }
 
-// UpdateResult stores the latest poll outcome.
-func (r *Watches) UpdateResult(ctx context.Context, id int64, lastResult string, available bool) error {
-	return r.q.UpdateWatchResult(ctx, storedb.UpdateWatchResultParams{ID: id, LastResult: nilIfEmpty(lastResult), Available: available})
+// UpdateResult stores the latest poll outcome: English text plus, when key is
+// set, the translatable message (key + JSON-encodable args).
+func (r *Watches) UpdateResult(ctx context.Context, id int64, lastResult, key string, args any, available bool) error {
+	var rawArgs json.RawMessage
+	if key != "" && args != nil {
+		b, err := json.Marshal(args)
+		if err != nil {
+			return fmt.Errorf("result args: %w", err)
+		}
+		rawArgs = b
+	}
+	return r.q.UpdateWatchResult(ctx, storedb.UpdateWatchResultParams{
+		ID: id, LastResult: nilIfEmpty(lastResult), LastResultKey: nilIfEmpty(key), LastResultArgs: rawArgs, Available: available,
+	})
 }
 
 // SetLastAlert records when the owner was last alerted.

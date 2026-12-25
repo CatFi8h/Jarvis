@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -136,14 +137,14 @@ func TestWatchesUserScoping(t *testing.T) {
 	}
 
 	// Result / alert / warned bookkeeping.
-	if err := watches.UpdateResult(ctx, wa.ID, "AVAILABLE — 3 seats", true); err != nil {
+	if err := watches.UpdateResult(ctx, wa.ID, "AVAILABLE — 3 seats", "gr.result.available", map[string]any{"total": 3, "breakdown": "E: 3"}, true); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	_ = watches.SetLastAlert(ctx, wa.ID, now)
 	_ = watches.SetWarned(ctx, wa.ID, true)
 	got, _ := watches.Get(ctx, a.ID, wa.ID)
-	if got.LastResultText() != "AVAILABLE — 3 seats" || !got.Available || !got.LastAlertAt.Equal(now) || !got.WarnedNotFound {
+	if got.LastResultText() != "AVAILABLE — 3 seats" || got.LastResultKey == nil || *got.LastResultKey != "gr.result.available" || !jsonIs(got.LastResultArgs, `{"breakdown":"E: 3","total":3}`) || !got.Available || !got.LastAlertAt.Equal(now) || !got.WarnedNotFound {
 		t.Fatalf("bookkeeping: %+v", got)
 	}
 
@@ -222,4 +223,11 @@ func equal(a, b []int64) bool {
 		}
 	}
 	return true
+}
+
+func jsonIs(raw []byte, want string) bool {
+	var a, b any
+	_ = json.Unmarshal(raw, &a)
+	_ = json.Unmarshal([]byte(want), &b)
+	return reflect.DeepEqual(a, b)
 }

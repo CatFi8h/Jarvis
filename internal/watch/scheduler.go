@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math/rand"
 	"sort"
@@ -12,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"jarvis-bot/internal/i18n"
 	platformlog "jarvis-bot/internal/platform/log"
 )
 
@@ -19,18 +19,19 @@ import (
 // are effective values (the watch's own flags combined with the owner's
 // provider-level preferences).
 type Watch struct {
-	ID           int64
-	UserID       int64
-	TelegramID   int64
-	Provider     string
-	TargetKey    string
-	Params       json.RawMessage
-	Muted        bool
-	HeartbeatOff bool
-	Available    bool
-	LastResult   string
-	LastAlertAt  *time.Time
-	Warned       bool
+	ID            int64
+	UserID        int64
+	TelegramID    int64
+	Provider      string
+	TargetKey     string
+	Params        json.RawMessage
+	Muted         bool
+	HeartbeatOff  bool
+	Available     bool
+	LastResult    string
+	LastResultMsg i18n.Msg // translatable last result (Key empty if unknown)
+	LastAlertAt   *time.Time
+	Warned        bool
 }
 
 // PollRun is one poll attempt (poll_runs row).
@@ -54,13 +55,14 @@ const (
 	KindSystem    = "system"
 )
 
-// Notification is a row for the outbox (notifications table).
+// Notification is a row for the outbox (notifications table). The sender
+// renders Msg in the recipient's language; Link becomes a button.
 type Notification struct {
 	UserID  int64
 	WatchID *int64
 	Kind    string
-	Text    string         // rendered message (T05 re-renders per language)
-	Data    map[string]any // structured details for later rendering
+	Msg     i18n.Msg
+	Link    string
 }
 
 // Store is the persistence the scheduler needs.
@@ -71,7 +73,7 @@ type Store interface {
 	RecordPoll(ctx context.Context, r PollRun) error
 	LatestSnapshots(ctx context.Context, provider, target string) (map[SnapKey]int, error)
 	InsertSnapshots(ctx context.Context, provider, target string, at time.Time, items []SeatItem) error
-	UpdateResult(ctx context.Context, id int64, summary string, available bool) error
+	UpdateResult(ctx context.Context, id int64, summary string, msg i18n.Msg, available bool) error
 	SetLastAlert(ctx context.Context, id int64, at time.Time) error
 	SetWarned(ctx context.Context, id int64, warned bool) error
 	Notify(ctx context.Context, n Notification) error
@@ -333,8 +335,9 @@ func (s *Scheduler) poll(ctx context.Context, k tkey, ws []parsedWatch, alert bo
 	results := map[int64]CheckResult{}
 	if err != nil {
 		logger().Warn("poll failed", "provider", k.provider, "target", k.target, "err", err)
+		msg := i18n.M("watch.fetch_error", "error", err.Error())
 		for _, w := range ws {
-			s.saveResult(ctx, w.Watch, "fetch error: "+err.Error(), w.Available)
+			s.saveResult(ctx, w.Watch, i18n.Render("en", msg), msg, w.Available)
 			results[w.ID] = CheckResult{WatchID: w.ID, Params: w.params, Err: err}
 		}
 		return results
@@ -348,7 +351,8 @@ func (s *Scheduler) poll(ctx context.Context, k tkey, ws []parsedWatch, alert bo
 	r := renderer(prov)
 	for _, w := range ws {
 		m := prov.Match(w.params, obs)
-		s.saveResult(ctx, w.Watch, m.Summary, m.Available)
+		m.Summary = m.EnglishSummary()
+		s.saveResult(ctx, w.Watch, m.Summary, m.Msg, m.Available)
 		if alert {
 			s.notifyMatch(ctx, r, w, m, end, repeat)
 		}
@@ -390,11 +394,11 @@ func (s *Scheduler) jitterLocked(d time.Duration) time.Duration {
 	return time.Duration(float64(d) * (0.8 + 0.4*s.rnd.Float64()))
 }
 
-func (s *Scheduler) saveResult(ctx context.Context, w Watch, summary string, available bool) {
-	if w.LastResult == summary && w.Available == available {
+func (s *Scheduler) saveResult(ctx context.Context, w Watch, summary string, msg i18n.Msg, available bool) {
+	if w.LastResult == summary && w.Available == available && w.LastResultMsg.Key == msg.Key {
 		return
 	}
-	if err := s.st.UpdateResult(ctx, w.ID, summary, available); err != nil {
+	if err := s.st.UpdateResult(ctx, w.ID, summary, msg, available); err != nil {
 		logger().Error("update result", "watch_id", w.ID, "err", err)
 	}
 }
@@ -406,17 +410,17 @@ func (s *Scheduler) notifyMatch(ctx context.Context, r Renderer, w parsedWatch, 
 	if m.Available && !w.Muted &&
 		(!w.Available || w.LastAlertAt == nil || now.Sub(*w.LastAlertAt) >= repeat) {
 		s.notify(ctx, Notification{UserID: w.UserID, WatchID: &id, Kind: KindAlert,
-			Text: r.AlertText(id, w.params, m), Data: map[string]any{"provider": w.Provider, "summary": m.Summary}})
+			Msg: r.AlertMsg(id, w.params, m), Link: m.Link})
 		if err := s.st.SetLastAlert(ctx, id, now); err != nil {
 			logger().Error("set last alert", "watch_id", id, "err", err)
 		}
 	}
 	switch {
-	case m.Warning != "" && !w.Warned && !w.Muted:
+	case m.Warning.Key != "" && !w.Warned && !w.Muted:
 		s.notify(ctx, Notification{UserID: w.UserID, WatchID: &id, Kind: KindSystem,
-			Text: r.WarningText(id, w.params, m), Data: map[string]any{"provider": w.Provider, "warning": m.Warning}})
+			Msg: r.WarningMsg(id, w.params, m)})
 		_ = s.st.SetWarned(ctx, id, true)
-	case m.Warning == "" && w.Warned:
+	case m.Warning.Key == "" && w.Warned:
 		_ = s.st.SetWarned(ctx, id, false)
 	}
 }
@@ -482,7 +486,11 @@ func (s *Scheduler) heartbeatIfDue(ctx context.Context, now time.Time, groups ma
 	s.lastHeartbeat = now
 	s.mu.Unlock()
 
-	byUser := map[int64][]string{}
+	type line struct {
+		label  string
+		result i18n.Msg
+	}
+	byUser := map[int64][]line{}
 	for k, ws := range groups {
 		prov, _ := s.reg.Get(k.provider)
 		r := renderer(prov)
@@ -490,17 +498,20 @@ func (s *Scheduler) heartbeatIfDue(ctx context.Context, now time.Time, groups ma
 			if w.HeartbeatOff {
 				continue
 			}
-			res := w.LastResult
-			if res == "" {
-				res = "—"
+			res := w.LastResultMsg
+			if res.Key == "" {
+				res = i18n.M("not_checked")
 			}
-			byUser[w.UserID] = append(byUser[w.UserID], r.Label(w.ID, w.params)+": "+res)
+			byUser[w.UserID] = append(byUser[w.UserID], line{r.Label(w.ID, w.params), res})
 		}
 	}
-	for uid, lines := range byUser {
-		sort.Strings(lines)
-		s.notify(ctx, Notification{UserID: uid, Kind: KindHeartbeat,
-			Text: fmt.Sprintf("⏱ Still watching %d search(es):\n%s", len(lines), strings.Join(lines, "\n"))})
+	for uid, ls := range byUser {
+		sort.Slice(ls, func(i, j int) bool { return ls[i].label < ls[j].label })
+		msgs := make([]i18n.Msg, len(ls))
+		for i, l := range ls {
+			msgs[i] = i18n.M("heartbeat.line", "label", l.label, "result", l.result)
+		}
+		s.notify(ctx, Notification{UserID: uid, Kind: KindHeartbeat, Msg: i18n.M("heartbeat", "n", len(ls), "lines", msgs)})
 	}
 }
 
@@ -533,7 +544,7 @@ func (s *Scheduler) expireIfNewDay(ctx context.Context, now time.Time) {
 		}
 		id := w.ID
 		s.notify(ctx, Notification{UserID: w.UserID, WatchID: &id, Kind: KindSystem,
-			Text: renderer(prov).ExpiredText(id, p), Data: map[string]any{"provider": w.Provider, "expired": true}})
+			Msg: renderer(prov).ExpiredMsg(id, p)})
 	}
 	if len(expired) > 0 {
 		logger().Info("expired watches", "count", len(expired), "before", day)

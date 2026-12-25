@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"jarvis-bot/internal/i18n"
 	grprov "jarvis-bot/internal/providers/gr"
 )
 
@@ -63,10 +64,7 @@ type SearchView struct {
 }
 
 func (a *App) searchView(s *Search) SearchView {
-	res := s.LastResult
-	if res == "" {
-		res = "not checked yet"
-	}
+	res := s.resultText(i18n.Default) // the Mini App is English until T09
 	return SearchView{
 		ID:         s.ID,
 		Route:      grprov.RouteLabel(s.FromCode, s.ToCode),
