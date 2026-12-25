@@ -28,10 +28,10 @@ const initDataMaxAge = 12 * time.Hour
 type Server struct {
 	addr     string
 	botToken string
-	gr       *gr.Watcher
+	gr       *gr.App
 }
 
-func New(addr, botToken string, w *gr.Watcher) *Server {
+func New(addr, botToken string, w *gr.App) *Server {
 	return &Server{addr: addr, botToken: botToken, gr: w}
 }
 

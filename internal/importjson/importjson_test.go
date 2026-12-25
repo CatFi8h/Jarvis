@@ -2,13 +2,14 @@ package importjson_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"jarvis-bot/internal/gr"
 	"jarvis-bot/internal/importjson"
 	"jarvis-bot/internal/platform/config"
+	grprov "jarvis-bot/internal/providers/gr"
 	"jarvis-bot/internal/store"
 	"jarvis-bot/internal/store/storetest"
 )
@@ -66,10 +67,7 @@ func TestImport(t *testing.T) {
 	}
 
 	// /gr_list renders the imported searches (no network needed for list).
-	w, err := gr.New(config.GR{Interval: time.Minute}, st, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	w := gr.New(grprov.New(config.GR{}), st, nil)
 	out := w.Handle("111", "list", "")
 	for _, want := range []string{"Your active searches (2)", "Tbilisi→Batumi 2030-01-15 N803 @ 07:45", "Batumi→Tbilisi 2030-01-16 @ 14:00"} {
 		if !strings.Contains(out, want) {
@@ -78,9 +76,10 @@ func TestImport(t *testing.T) {
 	}
 
 	// Prefs: 222 muted + heartbeat off; 333 not subscribed; 444 subscribed via its search.
-	alert, _ := st.Targets(ctx, true)
-	beat, _ := st.Targets(ctx, false)
-	if strings.Join(alert, ",") != "111,444" || strings.Join(beat, ",") != "111,444" {
+	users := store.NewUsers(d.Pool)
+	alert, _ := users.GRTargets(ctx, true)
+	beat, _ := users.GRTargets(ctx, false)
+	if fmt.Sprint(alert) != "[111 444]" || fmt.Sprint(beat) != "[111 444]" {
 		t.Fatalf("targets alert=%v heartbeat=%v", alert, beat)
 	}
 	if p, _ := st.Prefs(ctx, "222"); !p.Subscribed || !p.Muted || !p.HeartbeatOff {

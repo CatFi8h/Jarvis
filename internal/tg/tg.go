@@ -7,11 +7,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	platformlog "jarvis-bot/internal/platform/log"
 )
 
 type Telegram struct {
@@ -19,18 +23,57 @@ type Telegram struct {
 	HTTP  *http.Client
 }
 
-// SendTo delivers text to a single chat.
+// SendTo delivers text to a single chat, logging (not returning) failures —
+// for command replies.
 func (t *Telegram) SendTo(chatID, text string) {
+	if err := t.Send(context.Background(), chatID, text); err != nil {
+		platformlog.For("tg").Warn("send failed", "err", err)
+	}
+}
+
+// APIError is an unsuccessful Bot API answer.
+type APIError struct {
+	Code        int // HTTP status / error_code, e.g. 403 when the user blocked the bot
+	Description string
+}
+
+func (e *APIError) Error() string { return fmt.Sprintf("telegram: %d %s", e.Code, e.Description) }
+
+// Send delivers text to a single chat and reports whether Telegram accepted it.
+func (t *Telegram) Send(ctx context.Context, chatID, text string) error {
 	body, _ := json.Marshal(map[string]any{
 		"chat_id": chatID, "text": text, "disable_web_page_preview": false,
 	})
-	resp, err := t.HTTP.Post("https://api.telegram.org/bot"+t.Token+"/sendMessage",
-		"application/json", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		"https://api.telegram.org/bot"+t.Token+"/sendMessage", bytes.NewReader(body))
 	if err != nil {
-		fmt.Println("[tg] send error:", err)
-		return
+		return err
 	}
-	resp.Body.Close()
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := t.HTTP.Do(req)
+	if err != nil {
+		// The URL contains the token; report only the transport failure.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return fmt.Errorf("telegram: %w", ue.Err)
+		}
+		return fmt.Errorf("telegram: request failed")
+	}
+	defer resp.Body.Close()
+	var out struct {
+		OK          bool   `json:"ok"`
+		ErrorCode   int    `json:"error_code"`
+		Description string `json:"description"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if !out.OK {
+		code := out.ErrorCode
+		if code == 0 {
+			code = resp.StatusCode
+		}
+		return &APIError{Code: code, Description: out.Description}
+	}
+	return nil
 }
 
 // SendWebAppButton delivers text with a single inline button that opens the
@@ -47,7 +90,7 @@ func (t *Telegram) SendWebAppButton(chatID, text, btnText, webURL string) {
 	resp, err := t.HTTP.Post("https://api.telegram.org/bot"+t.Token+"/sendMessage",
 		"application/json", bytes.NewReader(body))
 	if err != nil {
-		fmt.Println("[tg] send error:", err)
+		platformlog.For("tg").Warn("send failed", "err", "request failed")
 		return
 	}
 	resp.Body.Close()

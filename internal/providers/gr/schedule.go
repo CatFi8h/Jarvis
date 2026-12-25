@@ -7,6 +7,7 @@ package gr
 // ticket-search (it needs seat counts).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,9 +24,9 @@ const (
 
 func stationID(code string) string {
 	switch code {
-	case tbilisiCode:
+	case TbilisiCode:
 		return tbilisiID
-	case batumiCode:
+	case BatumiCode:
 		return batumiID
 	}
 	return ""
@@ -81,7 +82,7 @@ func localHHMM(iso string) string {
 }
 
 // fetchSchedule fetches the timetable for a route+date from schedules/core.
-func (w *Watcher) fetchSchedule(fromCode, toCode, date string) ([]scheduleEntry, error) {
+func (p *Provider) fetchSchedule(ctx context.Context, fromCode, toCode, date string) ([]scheduleEntry, error) {
 	fromID, toID := stationID(fromCode), stationID(toCode)
 	if fromID == "" || toID == "" {
 		return nil, fmt.Errorf("no schedule station id for route %s→%s", fromCode, toCode)
@@ -90,9 +91,9 @@ func (w *Watcher) fetchSchedule(fromCode, toCode, date string) ([]scheduleEntry,
 	q.Set("startStationId", fromID)
 	q.Set("endStationId", toID)
 	q.Set("startDate", date)
-	body, err := fetch(w.client, &request{
+	body, err := fetch(ctx, p.client, &request{
 		method:  http.MethodGet,
-		url:     w.cfg.ScheduleEndpoint + "?" + q.Encode(),
+		url:     p.cfg.ScheduleEndpoint + "?" + q.Encode(),
 		headers: defaultHeaders(),
 	})
 	if err != nil {

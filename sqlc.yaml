@@ -29,6 +29,11 @@ sql:
               import: time
               type: Time
               pointer: true
+          - db_type: pg_catalog.numeric
+            nullable: true
+            go_type:
+              type: float64
+              pointer: true
           - db_type: jsonb
             go_type:
               import: encoding/json

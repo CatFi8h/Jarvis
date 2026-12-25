@@ -4,8 +4,9 @@ package nike
 // row (provider "nike") for the configured product, so it uses the same table
 // the generic watch framework (T04) will run on:
 //
-//	watches.params     = {"group_key":"GbnAW5Hb","style_color":"IF2857-600","sizes":"10,10.5"}
-//	watches.target_key = "<group_key>/<style_color>"
+//	watches.params     = {"group_key":"GbnAW5Hb","style_color":"IF2857-600","sizes":["10","10.5"],
+//	                      "marketplace":"US","language":"en"}
+//	watches.target_key = "<group_key>/<style_color>/<marketplace>/<language>"
 //	watches.muted      = /nike_stop
 //
 // The product itself still comes from env (one product for everyone); params
@@ -16,9 +17,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 
 	cfgpkg "jarvis-bot/internal/platform/config"
+	nikeprov "jarvis-bot/internal/providers/nike"
 	"jarvis-bot/internal/store"
 )
 
@@ -34,8 +37,38 @@ type Store interface {
 	Subscribe(ctx context.Context, chatID string) error
 	SetMuted(ctx context.Context, chatID string, muted bool) error
 	Prefs(ctx context.Context, chatID string) (Prefs, error)
-	// Targets lists subscribed, unmuted chats.
-	Targets(ctx context.Context) ([]string, error)
+	// Watch returns the chat's active nike watch (ok=false if not subscribed).
+	Watch(ctx context.Context, chatID string) (w ChatWatch, ok bool, err error)
+}
+
+// ChatWatch is the part of a chat's nike watch the commands show.
+type ChatWatch struct {
+	ID         int64
+	LastResult string
+}
+
+// SizesOf turns TARGET_SIZES into the params list (nil/empty = all).
+func SizesOf(c cfgpkg.Nike) []string {
+	if c.TargetSizes == nil {
+		return nil
+	}
+	out := make([]string, 0, len(c.TargetSizes))
+	for s := range c.TargetSizes {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return sizeLess(out[i], out[j]) })
+	return out
+}
+
+// sizeLess sorts numeric labels numerically ("9.5" < "10").
+func sizeLess(a, b string) bool {
+	var fa, fb float64
+	_, errA := fmt.Sscanf(a, "%f", &fa)
+	_, errB := fmt.Sscanf(b, "%f", &fb)
+	if errA == nil && errB == nil {
+		return fa < fb
+	}
+	return a < b
 }
 
 // DBStore is the Postgres-backed Store.
@@ -50,10 +83,11 @@ var _ Store = (*DBStore)(nil)
 
 // NewDBStore returns a Store whose new watches record the product in c.
 func NewDBStore(c cfgpkg.Nike, users *store.Users, watches *store.Watches) *DBStore {
-	p, _ := json.Marshal(map[string]string{
-		"group_key": c.GroupKey, "style_color": c.StyleColor, "sizes": c.TargetSizesRaw,
-	})
-	return &DBStore{users: users, watches: watches, params: p, target: c.GroupKey + "/" + c.StyleColor}
+	pr := nikeprov.Params{GroupKey: c.GroupKey, StyleColor: c.StyleColor, Sizes: SizesOf(c),
+		Marketplace: c.Marketplace, Language: c.Language}
+	p, _ := json.Marshal(pr)
+	target := nikeprov.New().TargetKey(&pr)
+	return &DBStore{users: users, watches: watches, params: p, target: target}
 }
 
 func (d *DBStore) userID(ctx context.Context, chatID string, create bool) (int64, bool, error) {
@@ -121,19 +155,14 @@ func (d *DBStore) Prefs(ctx context.Context, chatID string) (Prefs, error) {
 	return Prefs{Subscribed: true, Muted: ws[0].Muted}, nil
 }
 
-func (d *DBStore) Targets(ctx context.Context) ([]string, error) {
-	ws, err := d.watches.ListActive(ctx, name)
-	if err != nil {
-		return nil, err
+func (d *DBStore) Watch(ctx context.Context, chatID string) (ChatWatch, bool, error) {
+	uid, ok, err := d.userID(ctx, chatID, false)
+	if err != nil || !ok {
+		return ChatWatch{}, false, err
 	}
-	seen := map[int64]bool{}
-	var out []string
-	for _, w := range ws {
-		if w.Muted || seen[w.TelegramID] {
-			continue
-		}
-		seen[w.TelegramID] = true
-		out = append(out, strconv.FormatInt(w.TelegramID, 10))
+	ws, err := d.watches.ListActiveByUser(ctx, uid, name)
+	if err != nil || len(ws) == 0 {
+		return ChatWatch{}, false, err
 	}
-	return out, nil
+	return ChatWatch{ID: ws[0].ID, LastResult: ws[0].LastResultText()}, true, nil
 }
