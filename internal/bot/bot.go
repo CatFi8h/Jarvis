@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"jarvis-bot/internal/api"
 	"jarvis-bot/internal/auth"
 	"jarvis-bot/internal/gr"
 	"jarvis-bot/internal/i18n"
@@ -72,9 +73,9 @@ type Bot struct {
 	sender   *notify.Sender
 	sessions *store.Sessions // expired-session cleanup job
 
-	web           *webapp.Server // Mini App backend; nil when the Mini App is off
-	webURL        atomic.Value   // string: public HTTPS URL of the Mini App ("" until known)
-	tunnelMetrics string         // cloudflared metrics URL to discover webURL from, if any
+	web           *api.Server  // REST API + Mini App; nil when the Mini App is off
+	webURL        atomic.Value // string: public HTTPS URL of the Mini App ("" until known)
+	tunnelMetrics string       // cloudflared metrics URL to discover webURL from, if any
 }
 
 // subscriber is implemented by command handlers that can opt a chat in without
@@ -122,6 +123,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 
 	commands := map[string]Commands{}
 	var grApp *gr.App
+	var nikeApp *nike.App
 	if grp != nil {
 		grApp = gr.New(grp, gr.NewDBStore(users, watches, quotas), sched)
 		commands[grApp.Name()] = grApp
@@ -133,6 +135,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 			log.Warn("nike commands disabled", "err", err)
 		} else {
 			commands[app.Name()] = app
+			nikeApp = app
 		}
 	}
 	if len(commands) == 0 {
@@ -163,8 +166,20 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 		if grApp == nil {
 			log.Warn("webapp disabled: Mini App is configured but gr is not")
 		} else {
-			authSvc := auth.NewService(token, users, store.NewSessions(pool), store.NewAudit(pool))
-			b.web = webapp.New(cfg.WebApp.Addr, authSvc, grApp)
+			names := make([]string, 0, len(providers))
+			for _, p := range providers {
+				names = append(names, p.Name())
+			}
+			deps := api.Deps{
+				Auth: auth.NewService(token, users, store.NewSessions(pool), store.NewAudit(pool)),
+				GR:   grApp, Check: sched, Users: users, Watches: watches, Reads: store.NewReads(pool),
+				Settings: settings, Audit: store.NewAudit(pool), Quotas: quotas,
+				Providers: names, AppURL: b.appURL, Static: webapp.Static(),
+			}
+			if nikeApp != nil {
+				deps.Nike = nikeApp
+			}
+			b.web = api.New(cfg.WebApp.Addr, deps)
 			if webURL != "" {
 				b.webURL.Store(webURL)
 			} else {

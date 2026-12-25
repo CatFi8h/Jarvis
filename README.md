@@ -66,7 +66,9 @@ internal/
   importjson/          # one-time import of the old subscribers.json / gr_searches.json
   nike/                # /nike_* commands
   gr/                  # /gr_* commands (+ api.go: structured API for the Mini App)
-  webapp/              # Mini App: static frontend (embedded) + JSON API + initData auth
+  api/                 # REST API v1 (contract: api/openapi.yaml) + serves the Mini App
+  auth/                # Telegram initData / Login Widget, sessions, CSRF, quotas
+  webapp/              # embedded Mini App files
 ```
 
 ## Run
@@ -116,6 +118,14 @@ Config is read and validated once at startup; if anything is wrong (missing
 token, unparseable duration, …) the bot exits with one error listing every
 problem. Logs go to stderr via `log/slog`: `LOG_FORMAT=text|json` (default
 text), `LOG_LEVEL=debug|info|warn|error` (default info).
+
+### API
+
+The JSON API lives under `/api/v1`; `api/openapi.yaml` is the contract
+(`make openapi-lint`). Inside Telegram send `Authorization: tma <initData>`;
+on the web log in via `POST /api/v1/auth/telegram-login` and use the session
+cookie plus the `X-CSRF-Token` header. Admin endpoints are under
+`/api/v1/admin/*`.
 
 ### Development
 

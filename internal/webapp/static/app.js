@@ -23,7 +23,7 @@ async function api(path, opts = {}) {
     },
   });
   const body = await res.json().catch(() => ({}));
-  // Errors are {"error": "text"} (Mini App API) or {"error": {"code", "message"}} (auth, /api/v1).
+  // API errors are {"error": {"code", "message"}}.
   if (!res.ok) throw new Error(body.error?.message || body.error || ("HTTP " + res.status));
   return body;
 }
@@ -94,8 +94,8 @@ function renderDirections() {
 
 async function loadWatches() {
   try {
-    const { searches } = await api("/api/searches");
-    renderWatches(searches);
+    const { items } = await api("/api/v1/watches?status=active");
+    renderWatches(items.filter((w) => w.provider === "gr"));
   } catch (e) {
     toast("Couldn't load watches: " + e.message);
   }
@@ -127,14 +127,14 @@ function renderWatches(searches) {
     check.onclick = async () => {
       check.disabled = true;
       try {
-        await api(`/api/searches/${s.id}/check`, { method: "POST" });
+        await api(`/api/v1/watches/${s.id}/check`, { method: "POST" });
         await loadWatches();
       } catch (e) { toast(e.message); check.disabled = false; }
     };
     const del = el("button", "btn btn-danger", "Stop");
     del.onclick = () => confirmDialog(`Stop watching ${s.target} on ${s.date}?`, async () => {
       try {
-        await api(`/api/searches/${s.id}`, { method: "DELETE" });
+        await api(`/api/v1/watches/${s.id}`, { method: "DELETE" });
         haptic("success");
         await loadWatches();
       } catch (e) { toast(e.message); }
@@ -185,7 +185,7 @@ async function openTrainsScreen() {
 
   let data;
   try {
-    data = await api(`/api/trains?dir=${state.dir.token}&date=${state.date}`);
+    data = await api(`/api/v1/trains?dir=${state.dir.token}&date=${state.date}`);
   } catch (e) {
     box.replaceChildren(el("p", "hint", "⚠️ " + e.message));
     return;
@@ -228,13 +228,16 @@ function renderTrains(trains) {
       btn.disabled = true;
       btn.textContent = "Starting…";
       try {
-        const sv = await api("/api/searches", {
+        const sv = await api("/api/v1/watches", {
           method: "POST",
           body: JSON.stringify({
-            dir: state.dir.token,
-            date: state.date,
-            train_number: String(t.number),
-            dep_time: t.dep_time,
+            provider: "gr",
+            params: {
+              dir: state.dir.token,
+              date: state.date,
+              train_number: String(t.number),
+              dep_time: t.dep_time,
+            },
           }),
         });
         haptic("success");
@@ -262,7 +265,7 @@ function renderTrains(trains) {
 (async function boot() {
   $("refresh-watches").onclick = loadWatches;
   try {
-    state.meta = await api("/api/meta");
+    state.meta = await api("/api/v1/meta");
   } catch (e) {
     document.body.innerHTML = "";
     const p = el("p", "hint", "⚠️ " + e.message + " — open this app from Telegram.");

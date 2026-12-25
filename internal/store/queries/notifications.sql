@@ -37,3 +37,17 @@ UPDATE notifications SET status = 'failed' WHERE user_id = @user_id AND status =
 
 -- name: CountNotificationsByStatus :one
 SELECT count(*) FROM notifications WHERE status = @status;
+
+-- name: ListUserNotifications :many
+SELECT * FROM notifications
+WHERE user_id = @user_id
+  AND (sqlc.narg(before_id)::bigint IS NULL OR id < sqlc.narg(before_id))
+ORDER BY id DESC
+LIMIT @lim;
+
+-- name: AlertsPerDay :many
+-- Alerts queued per day (UTC) since @since.
+SELECT date_trunc('day', created_at)::timestamptz AS day, count(*)::int AS n
+FROM notifications
+WHERE kind = 'alert' AND created_at >= @since
+GROUP BY 1 ORDER BY 1;

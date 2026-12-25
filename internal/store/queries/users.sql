@@ -68,3 +68,22 @@ UPDATE users SET banned_at = now() WHERE id = @id;
 
 -- name: UnbanUser :exec
 UPDATE users SET banned_at = NULL WHERE id = @id;
+
+-- name: SetUserPlan :exec
+UPDATE users SET plan = @plan WHERE id = @id;
+
+-- name: AdminListUsers :many
+-- Search by username / first name (substring) or exact Telegram id.
+SELECT u.*, (SELECT count(*) FROM watches w WHERE w.user_id = u.id AND w.status = 'active')::int AS active_watches
+FROM users u
+WHERE (@q::text = '' OR u.username ILIKE '%' || @q || '%' OR u.first_name ILIKE '%' || @q || '%'
+       OR u.telegram_id::text = @q)
+  AND (sqlc.narg(before_id)::bigint IS NULL OR u.id < sqlc.narg(before_id))
+ORDER BY u.id DESC
+LIMIT @lim;
+
+-- name: UserCounts :one
+SELECT count(*)::int AS total,
+       (count(*) FILTER (WHERE created_at >= now() - interval '7 days'))::int AS new_7d,
+       (count(*) FILTER (WHERE last_seen_at >= now() - interval '1 day'))::int AS dau
+FROM users;

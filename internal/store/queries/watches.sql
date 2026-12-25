@@ -111,3 +111,31 @@ UPDATE watches SET status = 'active' WHERE user_id = @user_id AND status = 'paus
 -- name: CountAllActiveWatchesByUser :one
 -- All providers: quotas count every active watch of the user.
 SELECT count(*) FROM watches WHERE user_id = @user_id AND status = 'active';
+
+-- name: ListUserWatches :many
+-- A user's watches, newest first, keyset-paginated by id.
+SELECT sqlc.embed(w), u.telegram_id
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE w.user_id = @user_id
+  AND w.status = ANY(@statuses::text[])
+  AND (sqlc.narg(before_id)::bigint IS NULL OR w.id < sqlc.narg(before_id))
+ORDER BY w.id DESC
+LIMIT @lim;
+
+-- name: SetWatchStatus :execrows
+-- Pause/resume (only between active and paused; never revives cancelled/expired).
+UPDATE watches SET status = @status
+WHERE user_id = @user_id AND id = @id AND status IN ('active', 'paused');
+
+-- name: AdminListWatches :many
+SELECT sqlc.embed(w), u.telegram_id
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE (sqlc.narg(status)::text IS NULL OR w.status = sqlc.narg(status))
+  AND (sqlc.narg(provider)::text IS NULL OR w.provider = sqlc.narg(provider))
+  AND (sqlc.narg(user_id)::bigint IS NULL OR w.user_id = sqlc.narg(user_id))
+  AND (sqlc.narg(before_id)::bigint IS NULL OR w.id < sqlc.narg(before_id))
+ORDER BY w.id DESC
+LIMIT @lim;
+
+-- name: CountActiveWatchesByProvider :many
+SELECT provider, count(*)::int AS n FROM watches WHERE status = 'active' GROUP BY provider ORDER BY provider;

@@ -316,11 +316,17 @@ func RequireAdmin(next http.Handler) http.Handler {
 	}))
 }
 
-// Routes registers the auth endpoints and /api/v1/me on mux.
-func (s *Service) Routes(mux *http.ServeMux) {
+// LoginRoutes registers the login/logout endpoints on mux.
+func (s *Service) LoginRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/telegram-webapp", s.handleWebAppLogin)
 	mux.HandleFunc("POST /api/v1/auth/telegram-login", s.handleWidgetLogin)
 	mux.Handle("POST /api/v1/auth/logout", s.Middleware(RequireUser(http.HandlerFunc(s.handleLogout))))
+}
+
+// Routes is LoginRoutes plus a minimal GET /api/v1/me (the API package serves
+// a richer /me).
+func (s *Service) Routes(mux *http.ServeMux) {
+	s.LoginRoutes(mux)
 	mux.Handle("GET /api/v1/me", s.Middleware(RequireUser(http.HandlerFunc(handleMe))))
 }
 

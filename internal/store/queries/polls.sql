@@ -15,3 +15,39 @@ VALUES (@provider, @target_key, @train_no, @dep_time, @seat_class, @free_seats, 
 
 -- name: CountPollRuns :one
 SELECT count(*) FROM poll_runs WHERE provider = @provider AND target_key = @target_key;
+
+-- name: SeatHistory :many
+-- One target's snapshot series for one train (by number, else departure time).
+SELECT seat_class, free_seats, price, observed_at, train_no, dep_time
+FROM seat_snapshots
+WHERE provider = @provider AND target_key = @target_key
+  AND (sqlc.narg(train_no)::text IS NULL OR train_no = sqlc.narg(train_no))
+  AND (sqlc.narg(dep_time)::text IS NULL OR dep_time = sqlc.narg(dep_time))
+  AND observed_at >= @from_ts AND observed_at < @to_ts
+ORDER BY seat_class, observed_at, id;
+
+-- name: LatestSeatsForTargets :many
+-- Latest free seats per (target, train, class) for many targets (heatmap).
+SELECT DISTINCT ON (target_key, train_no, seat_class) target_key, train_no, dep_time, seat_class, free_seats, observed_at
+FROM seat_snapshots
+WHERE provider = @provider AND target_key = ANY(@target_keys::text[])
+ORDER BY target_key, train_no, seat_class, observed_at DESC, id DESC;
+
+-- name: AdminListPollRuns :many
+SELECT * FROM poll_runs
+WHERE (sqlc.narg(provider)::text IS NULL OR provider = sqlc.narg(provider))
+  AND (sqlc.narg(ok)::boolean IS NULL OR ok = sqlc.narg(ok))
+  AND (sqlc.narg(before_id)::bigint IS NULL OR id < sqlc.narg(before_id))
+ORDER BY id DESC
+LIMIT @lim;
+
+-- name: PollStatsPerHour :many
+-- Poll count, successes and latency percentiles per hour and provider.
+SELECT date_trunc('hour', started_at)::timestamptz AS hour, provider,
+       count(*)::int AS total,
+       (count(*) FILTER (WHERE ok))::int AS ok,
+       (percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms))::float8 AS p50_ms,
+       (percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms))::float8 AS p95_ms
+FROM poll_runs
+WHERE started_at >= @since
+GROUP BY 1, 2 ORDER BY 1, 2;

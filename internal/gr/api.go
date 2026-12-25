@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"time"
 
-	"jarvis-bot/internal/auth"
 	"jarvis-bot/internal/i18n"
 	grprov "jarvis-bot/internal/providers/gr"
 )
@@ -36,8 +35,8 @@ type TrainInfo = grprov.TrainInfo
 // chatID marks trains the chat already watches.
 func (a *App) TrainsFor(chatID, dir, date string) (route string, trains []TrainInfo, err error) {
 	from, to, ok := grprov.ParseDirection(dir)
-	if !ok {
-		return "", nil, fmt.Errorf("bad direction %q", dir)
+	if !ok || (dir != "tb" && dir != "bt") {
+		return "", nil, userErr("gr.bad_direction")
 	}
 	d, err := parseDate(date)
 	if err != nil {
@@ -84,36 +83,29 @@ func (a *App) searchView(s *Search) SearchView {
 // logged, not shown).
 var errStorage = errors.New("storage problem — please try again in a moment")
 
-// SearchList returns the chat's active searches.
-func (a *App) SearchList(chatID string) ([]SearchView, error) {
-	ctx, cancel := opCtx()
-	defer cancel()
-	list, err := a.store.ChatSearches(ctx, chatID)
-	if err != nil {
-		logger().Error("storage error", "op", "list searches", "err", err)
-		return nil, errStorage
-	}
-	out := make([]SearchView, 0, len(list))
-	for i := range list {
-		out = append(out, a.searchView(&list[i]))
-	}
-	return out, nil
-}
-
 // CreateSearch validates and registers a new watch for the chat, runs an
 // immediate check, and returns the search with its current state. The error
 // text is user-facing.
+//
+// Errors: an input problem (IsInvalid), *DuplicateError, *auth.QuotaError, or
+// errStorage.
 func (a *App) CreateSearch(chatID, dir, date, trainNum, depTime string) (SearchView, error) {
 	from, to, ok := grprov.ParseDirection(dir)
 	if !ok {
-		return SearchView{}, fmt.Errorf("bad direction %q", dir)
+		return SearchView{}, userErr("gr.bad_direction")
 	}
 	d, err := parseDate(date)
 	if err != nil {
 		return SearchView{}, err
 	}
 	if trainNum == "" && depTime == "" {
-		return SearchView{}, fmt.Errorf("pick a train (number or departure time)")
+		return SearchView{}, userErr("gr.target_missing")
+	}
+	if depTime != "" && !timeTokRe.MatchString(depTime) {
+		return SearchView{}, userErr("gr.target_bad", "token", depTime)
+	}
+	if trainNum != "" && !numTokRe.MatchString(trainNum) {
+		return SearchView{}, userErr("gr.target_bad", "token", trainNum)
 	}
 	if depTime != "" {
 		depTime = grprov.NormHHMM(depTime)
@@ -122,13 +114,12 @@ func (a *App) CreateSearch(chatID, dir, date, trainNum, depTime string) (SearchV
 	s, dup, err := a.addSearch(chatID, from, to, d, depTime, trainNum)
 	switch {
 	case isQuota(err):
-		q, _ := auth.AsQuota(err)
-		return SearchView{}, userErr("quota_exceeded", "max", q.Limit)
+		return SearchView{}, err
 	case err != nil:
 		logger().Error("storage error", "op", "add search", "err", err)
 		return SearchView{}, errStorage
 	case dup:
-		return SearchView{}, fmt.Errorf("you already watch this train (search #%d)", s.ID)
+		return SearchView{}, &DuplicateError{ID: s.ID}
 	}
 
 	if fresh, _, err := a.checkSearches([]Search{s}); err == nil {
@@ -139,44 +130,25 @@ func (a *App) CreateSearch(chatID, dir, date, trainNum, depTime string) (SearchV
 	return a.searchView(&s), nil
 }
 
-// ErrSearchNotFound means the id is not one of the chat's active searches.
-var ErrSearchNotFound = errors.New("search not found")
+// DuplicateError: the chat already has an identical active search.
+type DuplicateError struct{ ID int64 }
 
-// DeleteSearch cancels one of the chat's searches.
-func (a *App) DeleteSearch(chatID string, id int64) error {
-	ctx, cancel := opCtx()
-	defer cancel()
-	_, ok, err := a.store.CancelSearch(ctx, chatID, id)
-	if err != nil {
-		logger().Error("storage error", "op", "cancel", "err", err)
-		return errStorage
-	}
-	if !ok {
-		return fmt.Errorf("search #%d: %w", id, ErrSearchNotFound)
-	}
-	return nil
+func (e *DuplicateError) Error() string {
+	return fmt.Sprintf("you already watch this train (search #%d)", e.ID)
 }
 
-// CheckSearch polls one search right now and returns its fresh state.
-func (a *App) CheckSearch(chatID string, id int64) (SearchView, error) {
-	ctx, cancel := opCtx()
-	defer cancel()
-	list, err := a.store.ChatSearches(ctx, chatID)
-	if err != nil {
-		logger().Error("storage error", "op", "list searches", "err", err)
-		return SearchView{}, errStorage
-	}
-	for _, s := range list {
-		if s.ID == id {
-			fresh, _, err := a.checkSearches([]Search{s})
-			if err != nil {
-				return SearchView{}, err
-			}
-			return a.searchView(&fresh[0]), nil
-		}
-	}
-	return SearchView{}, fmt.Errorf("search #%d: %w", id, ErrSearchNotFound)
+// IsInvalid reports an input problem (bad direction, date, train); Message
+// renders it in a language.
+func IsInvalid(err error) bool {
+	var ue *userError
+	return errors.As(err, &ue)
 }
+
+// Message renders an error for a user in lang (translated input problems).
+func Message(lang string, err error) string { return errText(lang, err) }
+
+// BookURL is the gr.com.ge booking page for a route+date.
+func (a *App) BookURL(from, to, date string) string { return a.prov.BookURL(from, to, date) }
 
 // MinDate/MaxDate bound the Mini App date picker: today .. today+40d (GR opens
 // sales ~30-40 days ahead).

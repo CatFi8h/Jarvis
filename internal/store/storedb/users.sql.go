@@ -7,7 +7,79 @@ package storedb
 
 import (
 	"context"
+	"time"
 )
+
+const adminListUsers = `-- name: AdminListUsers :many
+SELECT u.id, u.telegram_id, u.username, u.first_name, u.lang, u.role, u.plan, u.banned_at, u.blocked_bot_at, u.created_at, u.last_seen_at, u.gr_subscribed, u.gr_muted, u.gr_heartbeat_off, (SELECT count(*) FROM watches w WHERE w.user_id = u.id AND w.status = 'active')::int AS active_watches
+FROM users u
+WHERE ($1::text = '' OR u.username ILIKE '%' || $1 || '%' OR u.first_name ILIKE '%' || $1 || '%'
+       OR u.telegram_id::text = $1)
+  AND ($2::bigint IS NULL OR u.id < $2)
+ORDER BY u.id DESC
+LIMIT $3
+`
+
+type AdminListUsersParams struct {
+	Q        string `json:"q"`
+	BeforeID *int64 `json:"before_id"`
+	Lim      int32  `json:"lim"`
+}
+
+type AdminListUsersRow struct {
+	ID             int64      `json:"id"`
+	TelegramID     int64      `json:"telegram_id"`
+	Username       *string    `json:"username"`
+	FirstName      *string    `json:"first_name"`
+	Lang           string     `json:"lang"`
+	Role           string     `json:"role"`
+	Plan           string     `json:"plan"`
+	BannedAt       *time.Time `json:"banned_at"`
+	BlockedBotAt   *time.Time `json:"blocked_bot_at"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastSeenAt     *time.Time `json:"last_seen_at"`
+	GrSubscribed   bool       `json:"gr_subscribed"`
+	GrMuted        bool       `json:"gr_muted"`
+	GrHeartbeatOff bool       `json:"gr_heartbeat_off"`
+	ActiveWatches  int32      `json:"active_watches"`
+}
+
+// Search by username / first name (substring) or exact Telegram id.
+func (q *Queries) AdminListUsers(ctx context.Context, arg AdminListUsersParams) ([]AdminListUsersRow, error) {
+	rows, err := q.db.Query(ctx, adminListUsers, arg.Q, arg.BeforeID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AdminListUsersRow{}
+	for rows.Next() {
+		var i AdminListUsersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TelegramID,
+			&i.Username,
+			&i.FirstName,
+			&i.Lang,
+			&i.Role,
+			&i.Plan,
+			&i.BannedAt,
+			&i.BlockedBotAt,
+			&i.CreatedAt,
+			&i.LastSeenAt,
+			&i.GrSubscribed,
+			&i.GrMuted,
+			&i.GrHeartbeatOff,
+			&i.ActiveWatches,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const banUser = `-- name: BanUser :exec
 UPDATE users SET banned_at = now() WHERE id = $1
@@ -242,6 +314,20 @@ func (q *Queries) SetUserLang(ctx context.Context, arg SetUserLangParams) error 
 	return err
 }
 
+const setUserPlan = `-- name: SetUserPlan :exec
+UPDATE users SET plan = $1 WHERE id = $2
+`
+
+type SetUserPlanParams struct {
+	Plan string `json:"plan"`
+	ID   int64  `json:"id"`
+}
+
+func (q *Queries) SetUserPlan(ctx context.Context, arg SetUserPlanParams) error {
+	_, err := q.db.Exec(ctx, setUserPlan, arg.Plan, arg.ID)
+	return err
+}
+
 const setUserRole = `-- name: SetUserRole :exec
 UPDATE users SET role = $1 WHERE id = $2
 `
@@ -317,5 +403,25 @@ func (q *Queries) UpsertUser(ctx context.Context, arg UpsertUserParams) (User, e
 		&i.GrMuted,
 		&i.GrHeartbeatOff,
 	)
+	return i, err
+}
+
+const userCounts = `-- name: UserCounts :one
+SELECT count(*)::int AS total,
+       (count(*) FILTER (WHERE created_at >= now() - interval '7 days'))::int AS new_7d,
+       (count(*) FILTER (WHERE last_seen_at >= now() - interval '1 day'))::int AS dau
+FROM users
+`
+
+type UserCountsRow struct {
+	Total int32 `json:"total"`
+	New7d int32 `json:"new_7d"`
+	Dau   int32 `json:"dau"`
+}
+
+func (q *Queries) UserCounts(ctx context.Context) (UserCountsRow, error) {
+	row := q.db.QueryRow(ctx, userCounts)
+	var i UserCountsRow
+	err := row.Scan(&i.Total, &i.New7d, &i.Dau)
 	return i, err
 }
