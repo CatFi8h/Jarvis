@@ -4,7 +4,9 @@ IMAGE ?= jarvis-bot
 
 SQLC  ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 
-.PHONY: build test vet lint run docker sqlc sqlc-check db-up migrate-status
+REDOCLY ?= npx --yes @redocly/cli@2.99.0
+
+.PHONY: build test vet lint run docker sqlc sqlc-check db-up migrate-status openapi-lint
 
 build:
 	go build -o $(BIN) ./cmd/jarvis
@@ -39,3 +41,7 @@ db-up:
 
 migrate-status:
 	go run ./cmd/jarvis migrate status
+
+# Lint the API contract (needs Node / npx).
+openapi-lint:
+	$(REDOCLY) lint api/openapi.yaml

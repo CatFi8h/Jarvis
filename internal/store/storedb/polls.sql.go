@@ -8,7 +8,59 @@ package storedb
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const adminListPollRuns = `-- name: AdminListPollRuns :many
+SELECT id, provider, target_key, started_at, duration_ms, http_status, ok, error FROM poll_runs
+WHERE ($1::text IS NULL OR provider = $1)
+  AND ($2::boolean IS NULL OR ok = $2)
+  AND ($3::bigint IS NULL OR id < $3)
+ORDER BY id DESC
+LIMIT $4
+`
+
+type AdminListPollRunsParams struct {
+	Provider *string     `json:"provider"`
+	Ok       pgtype.Bool `json:"ok"`
+	BeforeID *int64      `json:"before_id"`
+	Lim      int32       `json:"lim"`
+}
+
+func (q *Queries) AdminListPollRuns(ctx context.Context, arg AdminListPollRunsParams) ([]PollRun, error) {
+	rows, err := q.db.Query(ctx, adminListPollRuns,
+		arg.Provider,
+		arg.Ok,
+		arg.BeforeID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PollRun{}
+	for rows.Next() {
+		var i PollRun
+		if err := rows.Scan(
+			&i.ID,
+			&i.Provider,
+			&i.TargetKey,
+			&i.StartedAt,
+			&i.DurationMs,
+			&i.HttpStatus,
+			&i.Ok,
+			&i.Error,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const countPollRuns = `-- name: CountPollRuns :one
 SELECT count(*) FROM poll_runs WHERE provider = $1 AND target_key = $2
@@ -113,6 +165,166 @@ func (q *Queries) LatestSeatSnapshots(ctx context.Context, arg LatestSeatSnapsho
 	for rows.Next() {
 		var i LatestSeatSnapshotsRow
 		if err := rows.Scan(&i.TrainNo, &i.SeatClass, &i.FreeSeats); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const latestSeatsForTargets = `-- name: LatestSeatsForTargets :many
+SELECT DISTINCT ON (target_key, train_no, seat_class) target_key, train_no, dep_time, seat_class, free_seats, observed_at
+FROM seat_snapshots
+WHERE provider = $1 AND target_key = ANY($2::text[])
+ORDER BY target_key, train_no, seat_class, observed_at DESC, id DESC
+`
+
+type LatestSeatsForTargetsParams struct {
+	Provider   string   `json:"provider"`
+	TargetKeys []string `json:"target_keys"`
+}
+
+type LatestSeatsForTargetsRow struct {
+	TargetKey  string    `json:"target_key"`
+	TrainNo    string    `json:"train_no"`
+	DepTime    string    `json:"dep_time"`
+	SeatClass  string    `json:"seat_class"`
+	FreeSeats  int32     `json:"free_seats"`
+	ObservedAt time.Time `json:"observed_at"`
+}
+
+// Latest free seats per (target, train, class) for many targets (heatmap).
+func (q *Queries) LatestSeatsForTargets(ctx context.Context, arg LatestSeatsForTargetsParams) ([]LatestSeatsForTargetsRow, error) {
+	rows, err := q.db.Query(ctx, latestSeatsForTargets, arg.Provider, arg.TargetKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LatestSeatsForTargetsRow{}
+	for rows.Next() {
+		var i LatestSeatsForTargetsRow
+		if err := rows.Scan(
+			&i.TargetKey,
+			&i.TrainNo,
+			&i.DepTime,
+			&i.SeatClass,
+			&i.FreeSeats,
+			&i.ObservedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const pollStatsPerHour = `-- name: PollStatsPerHour :many
+SELECT date_trunc('hour', started_at)::timestamptz AS hour, provider,
+       count(*)::int AS total,
+       (count(*) FILTER (WHERE ok))::int AS ok,
+       (percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms))::float8 AS p50_ms,
+       (percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms))::float8 AS p95_ms
+FROM poll_runs
+WHERE started_at >= $1
+GROUP BY 1, 2 ORDER BY 1, 2
+`
+
+type PollStatsPerHourRow struct {
+	Hour     time.Time `json:"hour"`
+	Provider string    `json:"provider"`
+	Total    int32     `json:"total"`
+	Ok       int32     `json:"ok"`
+	P50Ms    float64   `json:"p50_ms"`
+	P95Ms    float64   `json:"p95_ms"`
+}
+
+// Poll count, successes and latency percentiles per hour and provider.
+func (q *Queries) PollStatsPerHour(ctx context.Context, since time.Time) ([]PollStatsPerHourRow, error) {
+	rows, err := q.db.Query(ctx, pollStatsPerHour, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PollStatsPerHourRow{}
+	for rows.Next() {
+		var i PollStatsPerHourRow
+		if err := rows.Scan(
+			&i.Hour,
+			&i.Provider,
+			&i.Total,
+			&i.Ok,
+			&i.P50Ms,
+			&i.P95Ms,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const seatHistory = `-- name: SeatHistory :many
+SELECT seat_class, free_seats, price, observed_at, train_no, dep_time
+FROM seat_snapshots
+WHERE provider = $1 AND target_key = $2
+  AND ($3::text IS NULL OR train_no = $3)
+  AND ($4::text IS NULL OR dep_time = $4)
+  AND observed_at >= $5 AND observed_at < $6
+ORDER BY seat_class, observed_at, id
+`
+
+type SeatHistoryParams struct {
+	Provider  string    `json:"provider"`
+	TargetKey string    `json:"target_key"`
+	TrainNo   *string   `json:"train_no"`
+	DepTime   *string   `json:"dep_time"`
+	FromTs    time.Time `json:"from_ts"`
+	ToTs      time.Time `json:"to_ts"`
+}
+
+type SeatHistoryRow struct {
+	SeatClass  string    `json:"seat_class"`
+	FreeSeats  int32     `json:"free_seats"`
+	Price      *float64  `json:"price"`
+	ObservedAt time.Time `json:"observed_at"`
+	TrainNo    string    `json:"train_no"`
+	DepTime    string    `json:"dep_time"`
+}
+
+// One target's snapshot series for one train (by number, else departure time).
+func (q *Queries) SeatHistory(ctx context.Context, arg SeatHistoryParams) ([]SeatHistoryRow, error) {
+	rows, err := q.db.Query(ctx, seatHistory,
+		arg.Provider,
+		arg.TargetKey,
+		arg.TrainNo,
+		arg.DepTime,
+		arg.FromTs,
+		arg.ToTs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SeatHistoryRow{}
+	for rows.Next() {
+		var i SeatHistoryRow
+		if err := rows.Scan(
+			&i.SeatClass,
+			&i.FreeSeats,
+			&i.Price,
+			&i.ObservedAt,
+			&i.TrainNo,
+			&i.DepTime,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

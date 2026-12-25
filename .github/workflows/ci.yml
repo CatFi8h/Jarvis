@@ -44,3 +44,10 @@ jobs:
 
       - name: sqlc generated code is up to date
         run: make sqlc-check
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: OpenAPI lint
+        run: make openapi-lint

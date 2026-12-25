@@ -11,6 +11,74 @@ import (
 	"time"
 )
 
+const adminListWatches = `-- name: AdminListWatches :many
+SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, w.last_result_key, w.last_result_args, u.telegram_id
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE ($1::text IS NULL OR w.status = $1)
+  AND ($2::text IS NULL OR w.provider = $2)
+  AND ($3::bigint IS NULL OR w.user_id = $3)
+  AND ($4::bigint IS NULL OR w.id < $4)
+ORDER BY w.id DESC
+LIMIT $5
+`
+
+type AdminListWatchesParams struct {
+	Status   *string `json:"status"`
+	Provider *string `json:"provider"`
+	UserID   *int64  `json:"user_id"`
+	BeforeID *int64  `json:"before_id"`
+	Lim      int32   `json:"lim"`
+}
+
+type AdminListWatchesRow struct {
+	Watch      Watch `json:"watch"`
+	TelegramID int64 `json:"telegram_id"`
+}
+
+func (q *Queries) AdminListWatches(ctx context.Context, arg AdminListWatchesParams) ([]AdminListWatchesRow, error) {
+	rows, err := q.db.Query(ctx, adminListWatches,
+		arg.Status,
+		arg.Provider,
+		arg.UserID,
+		arg.BeforeID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AdminListWatchesRow{}
+	for rows.Next() {
+		var i AdminListWatchesRow
+		if err := rows.Scan(
+			&i.Watch.ID,
+			&i.Watch.UserID,
+			&i.Watch.Provider,
+			&i.Watch.Params,
+			&i.Watch.TargetKey,
+			&i.Watch.Status,
+			&i.Watch.Muted,
+			&i.Watch.HeartbeatOff,
+			&i.Watch.LastAlertAt,
+			&i.Watch.LastResult,
+			&i.Watch.Available,
+			&i.Watch.ExpiresOn,
+			&i.Watch.CreatedAt,
+			&i.Watch.WarnedNotFound,
+			&i.Watch.LastResultKey,
+			&i.Watch.LastResultArgs,
+			&i.TelegramID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const cancelAllWatches = `-- name: CancelAllWatches :execrows
 UPDATE watches SET status = 'cancelled'
 WHERE user_id = $1 AND provider = $2 AND status = 'active'
@@ -45,6 +113,35 @@ func (q *Queries) CancelWatch(ctx context.Context, arg CancelWatchParams) (int64
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const countActiveWatchesByProvider = `-- name: CountActiveWatchesByProvider :many
+SELECT provider, count(*)::int AS n FROM watches WHERE status = 'active' GROUP BY provider ORDER BY provider
+`
+
+type CountActiveWatchesByProviderRow struct {
+	Provider string `json:"provider"`
+	N        int32  `json:"n"`
+}
+
+func (q *Queries) CountActiveWatchesByProvider(ctx context.Context) ([]CountActiveWatchesByProviderRow, error) {
+	rows, err := q.db.Query(ctx, countActiveWatchesByProvider)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountActiveWatchesByProviderRow{}
+	for rows.Next() {
+		var i CountActiveWatchesByProviderRow
+		if err := rows.Scan(&i.Provider, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const countActiveWatchesByUser = `-- name: CountActiveWatchesByUser :one
@@ -496,6 +593,72 @@ func (q *Queries) ListSchedulableWatches(ctx context.Context) ([]ListSchedulable
 	return items, nil
 }
 
+const listUserWatches = `-- name: ListUserWatches :many
+SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, w.last_result_key, w.last_result_args, u.telegram_id
+FROM watches w JOIN users u ON u.id = w.user_id
+WHERE w.user_id = $1
+  AND w.status = ANY($2::text[])
+  AND ($3::bigint IS NULL OR w.id < $3)
+ORDER BY w.id DESC
+LIMIT $4
+`
+
+type ListUserWatchesParams struct {
+	UserID   int64    `json:"user_id"`
+	Statuses []string `json:"statuses"`
+	BeforeID *int64   `json:"before_id"`
+	Lim      int32    `json:"lim"`
+}
+
+type ListUserWatchesRow struct {
+	Watch      Watch `json:"watch"`
+	TelegramID int64 `json:"telegram_id"`
+}
+
+// A user's watches, newest first, keyset-paginated by id.
+func (q *Queries) ListUserWatches(ctx context.Context, arg ListUserWatchesParams) ([]ListUserWatchesRow, error) {
+	rows, err := q.db.Query(ctx, listUserWatches,
+		arg.UserID,
+		arg.Statuses,
+		arg.BeforeID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUserWatchesRow{}
+	for rows.Next() {
+		var i ListUserWatchesRow
+		if err := rows.Scan(
+			&i.Watch.ID,
+			&i.Watch.UserID,
+			&i.Watch.Provider,
+			&i.Watch.Params,
+			&i.Watch.TargetKey,
+			&i.Watch.Status,
+			&i.Watch.Muted,
+			&i.Watch.HeartbeatOff,
+			&i.Watch.LastAlertAt,
+			&i.Watch.LastResult,
+			&i.Watch.Available,
+			&i.Watch.ExpiresOn,
+			&i.Watch.CreatedAt,
+			&i.Watch.WarnedNotFound,
+			&i.Watch.LastResultKey,
+			&i.Watch.LastResultArgs,
+			&i.TelegramID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWatchesByIDs = `-- name: ListWatchesByIDs :many
 SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, w.last_result_key, w.last_result_args, u.telegram_id
 FROM watches w JOIN users u ON u.id = w.user_id
@@ -615,6 +778,26 @@ type SetWatchMutedParams struct {
 
 func (q *Queries) SetWatchMuted(ctx context.Context, arg SetWatchMutedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setWatchMuted, arg.Muted, arg.UserID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setWatchStatus = `-- name: SetWatchStatus :execrows
+UPDATE watches SET status = $1
+WHERE user_id = $2 AND id = $3 AND status IN ('active', 'paused')
+`
+
+type SetWatchStatusParams struct {
+	Status string `json:"status"`
+	UserID int64  `json:"user_id"`
+	ID     int64  `json:"id"`
+}
+
+// Pause/resume (only between active and paused; never revives cancelled/expired).
+func (q *Queries) SetWatchStatus(ctx context.Context, arg SetWatchStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setWatchStatus, arg.Status, arg.UserID, arg.ID)
 	if err != nil {
 		return 0, err
 	}

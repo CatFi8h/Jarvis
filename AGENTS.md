@@ -56,7 +56,9 @@ cmd/jarvis/main.go       entrypoint: load .env, then subcommand
                            import-json [--subscribers F] [--searches F] [--dry-run]:
                              migrate up, then internal/importjson.Run
 Makefile                 build (bin/jarvis) | test | vet | lint | run | docker |
-                         sqlc | sqlc-check | db-up | migrate-status
+                         sqlc | sqlc-check | db-up | migrate-status | openapi-lint
+api/openapi.yaml         OpenAPI 3.1 contract for /api/v1 — JSON-compatible YAML
+                         (Go tests load it with encoding/json); redocly lints it
 sqlc.yaml                sqlc config: queries/*.sql → internal/store/storedb
 .golangci.yml            govet, staticcheck, errcheck, ineffassign, unused, gofmt
 .github/workflows/ci.yml CI on push/PR
@@ -69,6 +71,16 @@ docker-compose.yml       postgres (healthcheck, pgdata volume, 127.0.0.1:5432) +
 data/                    legacy JSON state (subscribers.json, gr_searches.json) for
                          `jarvis import-json`; gitignored
 internal/
+  api/                   REST API v1 + the Mini App at /: server.go routes and
+                         Deps; middleware.go request id, access log (no
+                         headers/query), panic recovery, security headers (API
+                         not frameable; Mini App is), 64 KB body limit, per-user
+                         token buckets (20 req/s burst 40; check 1 per 5 s);
+                         user.go me/meta/trains/watches CRUD/check/history/
+                         availability/notifications; admin.go stats/users/
+                         watches/poll-runs/settings (validated keys)/audit;
+                         tests validate every response against openapi.yaml
+                         (schema_test.go)
   auth/                  telegram.go VerifyInitData / VerifyLoginWidget (moved
                          from webapp; widget key = SHA-256(token), 24 h);
                          session.go Service: POST /api/v1/auth/telegram-webapp
@@ -107,6 +119,8 @@ internal/
                          Unban (audited)
     sessions.go          Sessions repo (SHA-256 token hash only), DeleteExpired
     audit.go             Audit repo: Log(actor, action, entity, data), Recent
+    reads.go             API/admin read models (keyset pages, history, latest
+                         seats for the heatmap, admin stats, settings, audit)
     watches.go           Watches repo (all user-scoped): Create, Get, ListActive*,
                          CountActiveByUser, Cancel, CancelAll, ExpireBefore,
                          UpdateResult, SetLastAlert, SetWarned, SetMuted, …;
@@ -191,13 +205,11 @@ internal/
     storage.go           Search type, gr.Store interface (consumer-side, faked
                          in tests by memstore_test.go) and DBStore: Search ↔
                          watches row, chat prefs ↔ users.gr_*
-    api.go               structured API for the Mini App (Directions, TrainsFor,
-                         SearchList, CreateSearch, DeleteSearch, CheckSearch)
-  webapp/
-    server.go            Mini App HTTP server + JSON API (/api/meta, /api/trains,
-                         /api/searches CRUD, /api/searches/{id}/check)
-    auth.go              Telegram initData HMAC validation → user id == chat id
-    static/              index.html, app.js, style.css (embedded)
+    api.go               structured API used by internal/api (Directions,
+                         TrainsFor, CreateSearch with typed errors, BookURL)
+  webapp/                static.go: embedded vanilla Mini App (index.html, app.js,
+                         style.css) served by internal/api; it calls /api/v1
+                         (replaced by the React SPA in T08)
 ```
 
 ## Key flows
@@ -251,7 +263,7 @@ internal/
 ## Build / test / run
 
 ```sh
-make vet test lint build   # what CI runs (= go vet/test ./..., golangci-lint run, go build ./cmd/jarvis)
+make vet test lint build   # what CI runs (plus make sqlc-check and make openapi-lint)
 go test ./...          # tests in internal/gr, webapp, platform/*, store (DB tests
                        # run only with TEST_DATABASE_URL set, else skipped)
 make sqlc              # regenerate internal/store/storedb after editing queries/migrations

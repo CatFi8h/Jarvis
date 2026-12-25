@@ -11,6 +11,39 @@ import (
 	"time"
 )
 
+const alertsPerDay = `-- name: AlertsPerDay :many
+SELECT date_trunc('day', created_at)::timestamptz AS day, count(*)::int AS n
+FROM notifications
+WHERE kind = 'alert' AND created_at >= $1
+GROUP BY 1 ORDER BY 1
+`
+
+type AlertsPerDayRow struct {
+	Day time.Time `json:"day"`
+	N   int32     `json:"n"`
+}
+
+// Alerts queued per day (UTC) since @since.
+func (q *Queries) AlertsPerDay(ctx context.Context, since time.Time) ([]AlertsPerDayRow, error) {
+	rows, err := q.db.Query(ctx, alertsPerDay, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AlertsPerDayRow{}
+	for rows.Next() {
+		var i AlertsPerDayRow
+		if err := rows.Scan(&i.Day, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimDueNotifications = `-- name: ClaimDueNotifications :many
 SELECT n.id, n.user_id, n.watch_id, n.kind, n.payload, n.attempts, u.telegram_id, u.lang
 FROM notifications n JOIN users u ON u.id = n.user_id
@@ -132,6 +165,51 @@ func (q *Queries) InsertNotification(ctx context.Context, arg InsertNotification
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const listUserNotifications = `-- name: ListUserNotifications :many
+SELECT id, user_id, watch_id, kind, payload, status, attempts, sent_at, created_at, next_attempt_at FROM notifications
+WHERE user_id = $1
+  AND ($2::bigint IS NULL OR id < $2)
+ORDER BY id DESC
+LIMIT $3
+`
+
+type ListUserNotificationsParams struct {
+	UserID   int64  `json:"user_id"`
+	BeforeID *int64 `json:"before_id"`
+	Lim      int32  `json:"lim"`
+}
+
+func (q *Queries) ListUserNotifications(ctx context.Context, arg ListUserNotificationsParams) ([]Notification, error) {
+	rows, err := q.db.Query(ctx, listUserNotifications, arg.UserID, arg.BeforeID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Notification{}
+	for rows.Next() {
+		var i Notification
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.WatchID,
+			&i.Kind,
+			&i.Payload,
+			&i.Status,
+			&i.Attempts,
+			&i.SentAt,
+			&i.CreatedAt,
+			&i.NextAttemptAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const markNotificationSent = `-- name: MarkNotificationSent :exec

@@ -62,3 +62,42 @@ func (q *Queries) ListAudit(ctx context.Context, lim int32) ([]AuditLog, error) 
 	}
 	return items, nil
 }
+
+const listAuditPage = `-- name: ListAuditPage :many
+SELECT id, actor_user_id, action, entity, data, at FROM audit_log
+WHERE ($1::bigint IS NULL OR id < $1)
+ORDER BY id DESC
+LIMIT $2
+`
+
+type ListAuditPageParams struct {
+	BeforeID *int64 `json:"before_id"`
+	Lim      int32  `json:"lim"`
+}
+
+func (q *Queries) ListAuditPage(ctx context.Context, arg ListAuditPageParams) ([]AuditLog, error) {
+	rows, err := q.db.Query(ctx, listAuditPage, arg.BeforeID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AuditLog{}
+	for rows.Next() {
+		var i AuditLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.ActorUserID,
+			&i.Action,
+			&i.Entity,
+			&i.Data,
+			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
