@@ -24,7 +24,7 @@ Parsers today:
 
 - Go **1.26** (`go.mod`: module `jarvis-bot`). Deps: `github.com/joho/godotenv`,
   `github.com/jackc/pgx/v5` (Postgres pool), `github.com/pressly/goose/v3`
-  (migrations). sqlc v1.32.0 is a codegen tool only (`make sqlc`, via `go run`).
+  (migrations). sqlc v1.31.1 is a codegen tool only (v1.32 needs Go 1.27) (`make sqlc`, via `go run`).
 - Postgres **17** (`postgres:17-alpine` in compose).
 - Standard library for everything else: `net/http` (Go 1.22+ pattern routing,
   `r.PathValue`), `embed`, `log/slog`. No frameworks.

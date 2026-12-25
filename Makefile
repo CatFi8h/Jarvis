@@ -2,7 +2,7 @@
 BIN   ?= bin/jarvis
 IMAGE ?= jarvis-bot
 
-SQLC  ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.32.0
+SQLC  ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 
 .PHONY: build test vet lint run docker sqlc sqlc-check db-up migrate-status
 
