@@ -4,5 +4,9 @@
 .claude
 .run
 data
-*.json
-!internal/**/testdata/*.json
+bin
+subscribers.json
+gr_searches.json
+web/node_modules
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep

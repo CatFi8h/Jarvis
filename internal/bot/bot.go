@@ -36,7 +36,7 @@ import (
 	"jarvis-bot/internal/store"
 	"jarvis-bot/internal/tg"
 	"jarvis-bot/internal/watch"
-	"jarvis-bot/internal/webapp"
+	"jarvis-bot/internal/webui"
 )
 
 // Commands is a provider's chat interface: /<name>_<action> handling and a
@@ -174,7 +174,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 				Auth: auth.NewService(token, users, store.NewSessions(pool), store.NewAudit(pool)),
 				GR:   grApp, Check: sched, Users: users, Watches: watches, Reads: store.NewReads(pool),
 				Settings: settings, Audit: store.NewAudit(pool), Quotas: quotas,
-				Providers: names, AppURL: b.appURL, Static: webapp.Static(),
+				Providers: names, AppURL: b.appURL, Web: webui.Handler(),
 			}
 			if nikeApp != nil {
 				deps.Nike = nikeApp
