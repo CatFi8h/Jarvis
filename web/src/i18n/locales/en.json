@@ -1,5 +1,7 @@
 {
-  "app": { "title": "Train Watch" },
+  "app": {
+    "title": "Train Watch"
+  },
   "nav": {
     "search": "Search",
     "watches": "Watches",
@@ -10,52 +12,121 @@
   "common": {
     "loading": "Loading…",
     "retry": "Try again",
-    "back": "Back",
+    "cancel": "Cancel",
     "error": "Something went wrong: {{message}}"
   },
   "search": {
-    "title": "Where to?",
+    "swap": "Swap direction",
+    "viewTrains": "Trains",
+    "viewCalendar": "Calendar",
     "pickDate": "Pick a date",
     "today": "Today",
     "tomorrow": "Tomorrow",
     "trains": "Trains on {{date}}",
-    "noTrains": "No trains this day.",
+    "noTrains": "No trains this day — try another date.",
     "seats": "{{count}} seats",
     "soldOut": "Sold out",
-    "seatsUnknown": "Seats unknown — sales may not be open yet",
+    "onSaleSoon": "On sale soon",
+    "watched": "Watched",
+    "classes": "Seat classes",
+    "fromPrice": "from {{price}} {{currency}}",
     "from": "from {{origin}}",
     "watch": "Watch",
     "watching": "✓ Watching",
+    "book": "Book",
     "started": "Watching started — you'll get a message when seats appear.",
-    "startedAvailable": "Seats are available right now — open Watches to book!"
+    "startedAvailable": "Seats are available right now — book from Watches!"
+  },
+  "explore": {
+    "title": "Seat availability by day",
+    "hint": "Latest known free seats per train and day. Tap a cell to open that day.",
+    "summary": "{{trains}} trains over {{days}} days; {{available}} train-days with free seats.",
+    "empty": "No data yet — days show up here once someone watches them.",
+    "unknown": "no data",
+    "many": "5+ seats",
+    "few": "1–4 seats",
+    "none": "sold out"
   },
   "watches": {
     "title": "My watches",
-    "empty": "No active watches yet. Start one in Search.",
-    "seats": "Seats!",
+    "quota": "{{used}} / {{max}} watches",
+    "quotaLabel": "Active watches used of your plan's limit",
+    "empty": "No active watches yet.",
+    "emptyCta": "Find a train",
+    "status": {
+      "watching": "Watching",
+      "available": "Seats available",
+      "paused": "Paused",
+      "expired": "Expired",
+      "cancelled": "Stopped"
+    },
+    "muted": "Muted",
+    "checked": "Checked {{when}}",
+    "sparkline": "Free seats over time",
     "check": "Check now",
+    "pause": "Pause",
+    "resume": "Resume",
+    "mute": "Mute alerts",
+    "unmute": "Unmute alerts",
     "stop": "Stop",
     "book": "Book",
     "confirmStop": "Stop watching {{target}} on {{date}}?",
-    "stopped": "Watch stopped.",
+    "expiredSection": "Expired ({{count}})",
     "notFound": "This watch doesn't exist or isn't yours."
   },
-  "alerts": { "title": "Alerts", "empty": "No messages yet." },
+  "detail": {
+    "chartTitle": "Free seats over time",
+    "noHistory": "No seat changes recorded yet.",
+    "summary": "Latest free seats per class: {{classes}}. {{alerts}} alerts sent since {{from}}."
+  },
+  "alerts": {
+    "title": "Alerts",
+    "empty": "No messages yet — start a watch and we'll tell you when seats appear.",
+    "openWatch": "Open watch",
+    "kind": {
+      "alert": "Seats",
+      "heartbeat": "Summary",
+      "system": "Notice"
+    },
+    "status": {
+      "pending": "Pending",
+      "failed": "Not delivered",
+      "sent": "Sent"
+    }
+  },
   "settings": {
     "title": "Settings",
+    "account": "Signed in as {{name}}",
     "language": "Language",
+    "muteAll": "Pause all alerts",
+    "muteAllHint": "Watches keep running; you won't get seat messages.",
+    "heartbeat": "Periodic summaries",
+    "heartbeatHint": "A message every few hours with the state of your watches.",
     "theme": "Theme",
     "themeSystem": "System",
     "themeLight": "Light",
     "themeDark": "Dark",
     "themeTelegram": "Follows your Telegram theme.",
-    "account": "Signed in as {{name}}"
+    "openTelegram": "Open in Telegram",
+    "logout": "Log out"
   },
   "login": {
-    "title": "Sign in",
-    "text": "Open Train Watch from the Telegram bot, or sign in with Telegram on the web (coming soon).",
+    "hero": "Never miss a train seat",
+    "sub": "Train Watch checks Georgian Railway every minute and messages you in Telegram the moment seats appear.",
+    "f1": "Watch any Tbilisi ↔ Batumi train by date and time.",
+    "f2": "Instant Telegram alerts with a one-tap booking link.",
+    "f3": "See seat history and which days still have seats.",
+    "screenshotAlt": "Train Watch on a phone",
+    "title": "Sign in with Telegram",
+    "widgetUnavailable": "Sign-in is starting up — try again in a moment.",
     "openBot": "Open in Telegram"
   },
-  "admin": { "title": "Admin", "soon": "The admin panel arrives in a later release." },
-  "notFound": { "title": "Page not found", "home": "Go home" }
+  "admin": {
+    "title": "Admin",
+    "soon": "The admin panel arrives in a later release."
+  },
+  "notFound": {
+    "title": "Page not found",
+    "home": "Go home"
+  }
 }

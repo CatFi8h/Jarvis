@@ -271,19 +271,15 @@
               }
             }
           },
-          "401": {
-            "$ref": "#/components/responses/Error"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error"
-          },
-          "429": {
+          "4XX": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "security": [],
+        "description": "Public (no auth): the signed-out landing page uses it."
       }
     },
     "/trains": {
@@ -1517,7 +1513,8 @@
           "min_date",
           "max_date",
           "providers",
-          "app_url"
+          "app_url",
+          "bot_username"
         ],
         "properties": {
           "directions": {
@@ -1543,6 +1540,10 @@
           "app_url": {
             "type": "string",
             "description": "Mini App URL, \"\" when unknown."
+          },
+          "bot_username": {
+            "type": "string",
+            "description": "Bot @username without @ (\"\" until known) — Telegram Login Widget and t.me links."
           }
         }
       },
@@ -1617,7 +1618,8 @@
         "required": [
           "route",
           "date",
-          "trains"
+          "trains",
+          "book_url"
         ],
         "properties": {
           "route": {
@@ -1632,6 +1634,10 @@
             "items": {
               "$ref": "#/components/schemas/Train"
             }
+          },
+          "book_url": {
+            "type": "string",
+            "description": "gr.com.ge booking page for this route and date."
           }
         }
       },
@@ -1734,6 +1740,14 @@
           },
           "book_url": {
             "type": "string"
+          },
+          "last_checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Latest successful poll of this watch's target."
           }
         }
       },
@@ -1819,7 +1833,9 @@
           "watch_id",
           "from",
           "to",
-          "series"
+          "series",
+          "alerts",
+          "last_polled_at"
         ],
         "properties": {
           "watch_id": {
@@ -1853,6 +1869,21 @@
                 }
               }
             }
+          },
+          "alerts": {
+            "type": "array",
+            "description": "When alerts were queued for this watch (chart markers).",
+            "items": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "last_polled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           }
         }
       },

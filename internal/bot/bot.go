@@ -74,6 +74,7 @@ type Bot struct {
 	sessions *store.Sessions // expired-session cleanup job
 
 	web           *api.Server  // REST API + Mini App; nil when the Mini App is off
+	botUser       atomic.Value // string: the bot's @username (from getMe), "" until known
 	webURL        atomic.Value // string: public HTTPS URL of the Mini App ("" until known)
 	tunnelMetrics string       // cloudflared metrics URL to discover webURL from, if any
 }
@@ -156,6 +157,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 	b := &Bot{tg: tgc, pool: pool, users: users, watches: watches, commands: commands, sched: sched,
 		sessions: store.NewSessions(pool)}
 	b.webURL.Store("")
+	b.botUser.Store("")
 	b.sender = notify.New(store.NewOutbox(pool), tgc, b.appURL)
 
 	// Optional Telegram Mini App: needs a public HTTPS URL that fronts the local
@@ -174,7 +176,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 				Auth: auth.NewService(token, users, store.NewSessions(pool), store.NewAudit(pool)),
 				GR:   grApp, Check: sched, Users: users, Watches: watches, Reads: store.NewReads(pool),
 				Settings: settings, Audit: store.NewAudit(pool), Quotas: quotas,
-				Providers: names, AppURL: b.appURL, Web: webui.Handler(),
+				Providers: names, AppURL: b.appURL, BotName: b.botName, Web: webui.Handler(),
 			}
 			if nikeApp != nil {
 				deps.Nike = nikeApp
@@ -192,11 +194,33 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 
 func logger() *slog.Logger { return platformlog.For("bot") }
 
+// botName is the bot's @username ("" until getMe answered).
+func (b *Bot) botName() string { return b.botUser.Load().(string) }
+
+// fetchBotName asks Telegram for the bot's username, retrying until it works
+// or ctx ends (the web login needs it; nothing else blocks on it).
+func (b *Bot) fetchBotName(ctx context.Context) {
+	for wait := time.Second; ctx.Err() == nil; wait = min(2*wait, time.Minute) {
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		name, err := b.tg.GetMe(cctx)
+		cancel()
+		if err == nil && name != "" {
+			b.botUser.Store(name)
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+	}
+}
+
 // Run serves the Mini App on every instance and, while this instance holds
 // the leader lock, the Telegram listener, scheduler and sender. It returns when
 // ctx is cancelled.
 func (b *Bot) Run(ctx context.Context) {
 	if b.web != nil {
+		go b.fetchBotName(ctx)
 		go b.web.Run(ctx)
 	}
 	db.RunAsLeader(ctx, b.pool, db.LeaderLockKey, db.LeaderRetry, b.lead)

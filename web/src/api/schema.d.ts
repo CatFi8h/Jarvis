@@ -80,7 +80,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Directions, date range, enabled providers, Mini App URL */
+        /**
+         * Directions, date range, enabled providers, Mini App URL
+         * @description Public (no auth): the signed-out landing page uses it.
+         */
         get: operations["getMeta"];
         put?: never;
         post?: never;
@@ -423,6 +426,8 @@ export interface components {
             providers: string[];
             /** @description Mini App URL, "" when unknown. */
             app_url: string;
+            /** @description Bot @username without @ ("" until known) — Telegram Login Widget and t.me links. */
+            bot_username: string;
         };
         SeatClass: {
             name: string;
@@ -446,6 +451,8 @@ export interface components {
             /** Format: date */
             date: string;
             trains: components["schemas"]["Train"][];
+            /** @description gr.com.ge booking page for this route and date. */
+            book_url: string;
         };
         Watch: {
             id: number;
@@ -481,6 +488,11 @@ export interface components {
             train_number?: string;
             dep_time?: string;
             book_url?: string;
+            /**
+             * Format: date-time
+             * @description Latest successful poll of this watch's target.
+             */
+            last_checked_at?: string | null;
         };
         WatchPage: {
             items: components["schemas"]["Watch"][];
@@ -514,6 +526,10 @@ export interface components {
                 class: string;
                 points: components["schemas"]["HistoryPoint"][];
             }[];
+            /** @description When alerts were queued for this watch (chart markers). */
+            alerts: string[];
+            /** Format: date-time */
+            last_polled_at: string | null;
         };
         Availability: {
             /** @enum {string} */
@@ -830,10 +846,8 @@ export interface operations {
                     "application/json": components["schemas"]["Meta"];
                 };
             };
-            401: components["responses"]["Error"];
-            403: components["responses"]["Error"];
-            429: components["responses"]["Error"];
             500: components["responses"]["Error"];
+            "4XX": components["responses"]["Error"];
         };
     };
     listTrains: {

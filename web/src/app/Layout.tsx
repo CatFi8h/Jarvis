@@ -67,19 +67,20 @@ export function Layout() {
       >
         <ul className="mx-auto flex max-w-lg justify-around">
           {items.map((tab) => (
-            <li key={tab.to}>
+            <li key={tab.to} className="min-w-0 flex-1">
               <NavLink
                 to={tab.to}
                 end={tab.end}
                 className={({ isActive }) =>
                   cn(
-                    "flex flex-col items-center gap-0.5 px-3 py-2 text-xs",
+                    // Equal columns; long (ka) labels truncate instead of overflowing.
+                    "flex flex-col items-center gap-0.5 px-1 py-2 text-xs",
                     isActive ? "text-primary" : "text-muted-foreground",
                   )
                 }
               >
                 <tab.icon className="h-5 w-5" aria-hidden />
-                {t(tab.key)}
+                <span className="w-full truncate text-center">{t(tab.key)}</span>
               </NavLink>
             </li>
           ))}

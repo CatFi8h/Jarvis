@@ -136,6 +136,44 @@ func (q *Queries) InsertSeatSnapshot(ctx context.Context, arg InsertSeatSnapshot
 	return err
 }
 
+const lastPolls = `-- name: LastPolls :many
+SELECT target_key, max(started_at)::timestamptz AS last_polled_at
+FROM poll_runs
+WHERE provider = $1 AND target_key = ANY($2::text[]) AND ok
+GROUP BY target_key
+`
+
+type LastPollsParams struct {
+	Provider   string   `json:"provider"`
+	TargetKeys []string `json:"target_keys"`
+}
+
+type LastPollsRow struct {
+	TargetKey    string    `json:"target_key"`
+	LastPolledAt time.Time `json:"last_polled_at"`
+}
+
+// Latest successful poll per target (watch list "last checked").
+func (q *Queries) LastPolls(ctx context.Context, arg LastPollsParams) ([]LastPollsRow, error) {
+	rows, err := q.db.Query(ctx, lastPolls, arg.Provider, arg.TargetKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LastPollsRow{}
+	for rows.Next() {
+		var i LastPollsRow
+		if err := rows.Scan(&i.TargetKey, &i.LastPolledAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const latestSeatSnapshots = `-- name: LatestSeatSnapshots :many
 SELECT DISTINCT ON (train_no, seat_class) train_no, seat_class, free_seats
 FROM seat_snapshots

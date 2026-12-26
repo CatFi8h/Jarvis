@@ -32,6 +32,7 @@ type watchJSON struct {
 	Label       string          `json:"label"`
 	CreatedAt   time.Time       `json:"created_at"`
 	LastAlertAt *time.Time      `json:"last_alert_at"`
+	LastChecked *time.Time      `json:"last_checked_at"`
 	ExpiresOn   *string         `json:"expires_on"`
 	Params      json.RawMessage `json:"params"`
 	UserID      int64           `json:"user_id,omitempty"`
@@ -167,7 +168,7 @@ func (s *Server) patchMe(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getMeta(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"directions": []gr.Direction{}, "min_date": "", "max_date": "",
-		"providers": s.d.Providers, "app_url": s.d.AppURL()}
+		"providers": s.d.Providers, "app_url": s.d.AppURL(), "bot_username": s.d.BotName()}
 	if s.d.GR != nil {
 		out["directions"] = s.d.GR.Directions()
 		out["min_date"], out["max_date"] = s.d.GR.DateRange()
@@ -197,7 +198,9 @@ func (s *Server) listTrains(w http.ResponseWriter, r *http.Request) {
 	if trains == nil {
 		trains = []gr.TrainInfo{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"route": route, "date": q.Get("date"), "trains": trains})
+	from, to, _ := grprov.ParseDirection(q.Get("dir"))
+	writeJSON(w, http.StatusOK, map[string]any{"route": route, "date": q.Get("date"), "trains": trains,
+		"book_url": s.d.GR.BookURL(from, to, q.Get("date"))})
 }
 
 // ── watches ─────────────────────────────────────────────────────────────────
@@ -231,7 +234,34 @@ func (s *Server) listWatches(w http.ResponseWriter, r *http.Request) {
 	for _, x := range rows {
 		views = append(views, s.watchView(p.Lang, x, false))
 	}
+	s.fillLastChecked(r, rows, views)
 	writeJSON(w, http.StatusOK, paginate(views, limit, func(v watchJSON) int64 { return v.ID }))
+}
+
+// fillLastChecked sets last_checked_at from the latest successful poll of
+// each watch's target (one query per provider).
+func (s *Server) fillLastChecked(r *http.Request, rows []store.Watch, views []watchJSON) {
+	byProv := map[string][]string{}
+	for _, x := range rows {
+		byProv[x.Provider] = append(byProv[x.Provider], x.TargetKey)
+	}
+	last := map[string]time.Time{}
+	for prov, keys := range byProv {
+		m, err := s.d.Reads.LastPolls(r.Context(), prov, keys)
+		if err != nil {
+			logger().Warn("last polls", "err", err)
+			continue
+		}
+		for k, t := range m {
+			last[prov+"|"+k] = t
+		}
+	}
+	for i, x := range rows {
+		if t, ok := last[x.Provider+"|"+x.TargetKey]; ok {
+			t := t
+			views[i].LastChecked = &t
+		}
+	}
 }
 
 // ownWatch loads one of the caller's watches (another user's id → 404).
@@ -254,7 +284,9 @@ func (s *Server) ownWatch(w http.ResponseWriter, r *http.Request) (store.Watch, 
 
 func (s *Server) getWatch(w http.ResponseWriter, r *http.Request) {
 	if x, ok := s.ownWatch(w, r); ok {
-		writeJSON(w, http.StatusOK, s.watchView(principal(r).Lang, x, false))
+		v := []watchJSON{s.watchView(principal(r).Lang, x, false)}
+		s.fillLastChecked(r, []store.Watch{x}, v)
+		writeJSON(w, http.StatusOK, v[0])
 	}
 }
 
@@ -454,7 +486,22 @@ func (s *Server) watchHistory(w http.ResponseWriter, r *http.Request) {
 		last := &out[len(out)-1]
 		last.Points = append(last.Points, point{T: row.ObservedAt, Free: int(row.FreeSeats), Price: row.Price})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"watch_id": x.ID, "from": from, "to": to, "series": out})
+	alerts, err := s.d.Reads.AlertTimes(r.Context(), x.ID, from, to)
+	if err != nil {
+		internal(w, r, "alert times", err)
+		return
+	}
+	if alerts == nil {
+		alerts = []time.Time{}
+	}
+	var lastPolled *time.Time
+	if m, err := s.d.Reads.LastPolls(r.Context(), x.Provider, []string{x.TargetKey}); err == nil {
+		if t, ok := m[x.TargetKey]; ok {
+			lastPolled = &t
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"watch_id": x.ID, "from": from, "to": to, "series": out,
+		"alerts": alerts, "last_polled_at": lastPolled})
 }
 
 const maxAvailabilityDays = 62

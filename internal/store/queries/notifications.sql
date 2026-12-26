@@ -51,3 +51,9 @@ SELECT date_trunc('day', created_at)::timestamptz AS day, count(*)::int AS n
 FROM notifications
 WHERE kind = 'alert' AND created_at >= @since
 GROUP BY 1 ORDER BY 1;
+
+-- name: AlertTimes :many
+-- When alerts were queued for a watch (chart event markers).
+SELECT created_at FROM notifications
+WHERE watch_id = @watch_id AND kind = 'alert' AND created_at >= @from_ts AND created_at < @to_ts
+ORDER BY created_at;
