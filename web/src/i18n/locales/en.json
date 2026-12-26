@@ -123,7 +123,161 @@
   },
   "admin": {
     "title": "Admin",
-    "soon": "The admin panel arrives in a later release."
+    "all": "All",
+    "empty": "Nothing here.",
+    "loadMore": "Load more",
+    "close": "Close",
+    "saved": "Saved.",
+    "noHistory": "no history yet",
+    "vsLastWeek": "vs last week",
+    "kpis": "Key numbers",
+    "providers": "Providers",
+    "breakerOpen": "Polling paused: circuit breaker open for {{providers}}. Requests resume automatically after the cool-down.",
+    "lastOk": "Last OK poll",
+    "errorRate": "Errors, last hour",
+    "openUntil": "Paused until",
+    "nav": {
+      "dashboard": "Dashboard",
+      "users": "Users",
+      "watches": "Watches",
+      "polls": "Poll runs",
+      "settings": "Settings",
+      "audit": "Audit",
+      "broadcast": "Broadcast"
+    },
+    "kpi": {
+      "users": "Users",
+      "new_7d": "New, 7 days",
+      "dau": "Active yesterday",
+      "active_watches": "Active watches",
+      "alerts_today": "Alerts today"
+    },
+    "breaker": {
+      "closed": "Healthy",
+      "open": "Breaker open",
+      "half-open": "Recovering"
+    },
+    "chart": {
+      "alerts": "Alerts per day (30 days)",
+      "alertsSummary": "{{total}} alerts over {{days}} days.",
+      "polls": "Poll success and p95 latency (48 h)",
+      "pollsSummary": "{{total}} polls, {{rate}}% successful.",
+      "success": "success %",
+      "top": "Most watched routes and dates",
+      "topEmpty": "No active watches."
+    },
+    "users": {
+      "search": "Search",
+      "searchHint": "username, name or Telegram id",
+      "telegramId": "Telegram id",
+      "name": "Name",
+      "lang": "Lang",
+      "plan": "Plan",
+      "role": "Role",
+      "watches": "Active watches",
+      "created": "Created",
+      "lastSeen": "Last seen",
+      "flags": "Flags",
+      "banned": "Banned",
+      "blockedBot": "Blocked the bot",
+      "actions": "Actions",
+      "reason": "Reason (optional)",
+      "theirWatches": "Watches",
+      "theirNotifications": "Recent notifications",
+      "do": {
+        "ban": "Ban",
+        "unban": "Unban",
+        "promote": "Make admin",
+        "demote": "Remove admin"
+      },
+      "confirm": {
+        "ban": "Ban {{name}}? Their watches stop and the app is closed to them.",
+        "unban": "Unban {{name}}?",
+        "promote": "Give {{name}} admin rights?",
+        "demote": "Remove admin rights from {{name}}?"
+      }
+    },
+    "watches": {
+      "provider": "Provider",
+      "route": "Route",
+      "date": "Date",
+      "train": "Train",
+      "status": "Status",
+      "userId": "User id",
+      "select": "Select watch {{id}}",
+      "selectAll": "Select all on page",
+      "selected": "Selected: {{count}}",
+      "cancel": "Cancel selected",
+      "confirm": "Cancel {{count}} watches? Their owners stop getting alerts.",
+      "done": "Cancelled: {{count}}"
+    },
+    "polls": {
+      "at": "Started",
+      "target": "Target",
+      "result": "Result",
+      "error": "Error",
+      "failed": "Failed",
+      "topErrors": "Top errors, last 24 h",
+      "noErrors": "No failed polls in the last 24 h."
+    },
+    "settings": {
+      "hint": "Changes apply within 30 seconds, no restart needed. Every change is audited.",
+      "save": "Save changes ({{count}})",
+      "reset": "Discard",
+      "saved": "Settings saved.",
+      "meta": "{{type}}, default {{default}}",
+      "orOff": "or 0s (off)",
+      "changed": "changed {{when}} by {{who}}",
+      "system": "system",
+      "badDuration": "Use a duration like 90s, 10m or 6h.",
+      "badNumber": "Enter a number.",
+      "badInteger": "Enter a whole number.",
+      "range": "Must be between {{min}} and {{max}}.",
+      "min": "Must be at least {{min}}.",
+      "minOrOff": "Must be 0s (off) or at least {{min}}.",
+      "desc": {
+        "gr": {
+          "check_interval": "How often each watched GR route/date is polled.",
+          "max_rps": "Max requests per second to gr.com.ge."
+        },
+        "nike": {
+          "check_interval": "How often each Nike product is polled.",
+          "max_rps": "Max requests per second to Nike."
+        },
+        "alert_repeat": "Repeat an alert while seats stay available, at most this often.",
+        "heartbeat_every": "Periodic summary per user; 0s turns it off.",
+        "quota": {
+          "free": {
+            "max_active_watches": "Active watches allowed on the free plan.",
+            "min_check_interval": "Shortest check interval on the free plan (reserved)."
+          }
+        },
+        "retention": {
+          "poll_runs_days": "Days of poll history to keep.",
+          "seat_snapshots_days": "Days of seat history to keep.",
+          "notifications_days": "Days of sent messages to keep."
+        }
+      }
+    },
+    "audit": {
+      "at": "When",
+      "actor": "Actor",
+      "actorId": "Actor user id",
+      "action": "Action",
+      "entity": "Entity",
+      "data": "Details"
+    },
+    "broadcast": {
+      "hint": "Sends a message from the bot to every user who hasn't blocked it (banned users are skipped). Messages go through the outbox at up to 25 per second.",
+      "text": "Message",
+      "audience": "Audience",
+      "everyone": "Everyone",
+      "preview": "Preview",
+      "send": "Send",
+      "recipients": "Will reach {{count}} users:",
+      "confirm": "Send this message to {{count}} users? This can't be undone.",
+      "queued": "Queued for {{count}} users."
+    }
   },
   "notFound": {
     "title": "Page not found",

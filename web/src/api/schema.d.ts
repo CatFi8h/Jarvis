@@ -343,6 +343,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/users/{id}/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        /** A user's notifications (rendered in the admin's language) */
+        get: operations["adminUserNotifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/watches/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel many watches (audited) */
+        post: operations["adminCancelWatches"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/poll-errors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Top poll failure messages */
+        get: operations["adminPollErrors"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/broadcast": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a system message to all users (or one language) via the outbox
+         * @description dry_run only counts recipients (preview). Banned users and users who blocked the bot are skipped. Audited.
+         */
+        post: operations["adminBroadcast"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -570,6 +643,11 @@ export interface components {
             failures: number;
             /** Format: date-time */
             last_poll?: string | null;
+            /** Format: date-time */
+            last_ok: string | null;
+            polls_1h: number;
+            failed_1h: number;
+            error_rate_1h: number;
         };
         Stats: {
             users: {
@@ -596,6 +674,22 @@ export interface components {
                 p95_ms: number;
             }[];
             providers: components["schemas"]["ProviderState"][];
+            /** @description Dashboard KPIs with the week-earlier value. dau = active users on the last complete Tbilisi day. */
+            kpis: {
+                users: components["schemas"]["KPI"];
+                new_7d: components["schemas"]["KPI"];
+                dau: components["schemas"]["KPI"];
+                active_watches: components["schemas"]["KPI"];
+                alerts_today: components["schemas"]["KPI"];
+            };
+            top_targets: {
+                provider: string;
+                target_key: string;
+                label: string;
+                /** @description YYYY-MM-DD, or empty when the provider has no dates. */
+                date: string;
+                count: number;
+            }[];
         };
         AdminUser: {
             id: number;
@@ -645,9 +739,22 @@ export interface components {
         };
         Setting: {
             key: string;
+            /** @enum {string} */
+            type: "duration" | "number" | "integer";
+            /** @description Value used when the setting is not set. */
+            default: unknown;
+            min: unknown;
+            max: unknown;
+            /** @description A duration of "0s" turns the feature off. */
+            zero_off: boolean;
+            /** @description Current value; null = not set (default applies). */
             value: unknown;
             /** Format: date-time */
-            updated_at: string;
+            updated_at: string | null;
+            updated_by: {
+                user_id: number | null;
+                name: string | null;
+            } | null;
         };
         SettingList: {
             items: components["schemas"]["Setting"][];
@@ -662,10 +769,17 @@ export interface components {
             };
             /** Format: date-time */
             at: string;
+            /** @description Actor's username or first name. */
+            actor_name?: string | null;
         };
         AuditPage: {
             items: components["schemas"]["AuditEntry"][];
             next_cursor: string | null;
+        };
+        KPI: {
+            value: number;
+            /** @description Value a week earlier; null = no history. */
+            prev: number | null;
         };
     };
     responses: {
@@ -1244,6 +1358,8 @@ export interface operations {
                 status?: "active" | "paused" | "expired" | "cancelled";
                 provider?: string;
                 user_id?: number;
+                /** @description Watch date (YYYY-MM-DD). */
+                date?: string;
                 /** @description Page size, 1–100 (default 50). */
                 limit?: components["parameters"]["Limit"];
                 /** @description next_cursor from the previous page. */
@@ -1275,6 +1391,8 @@ export interface operations {
         parameters: {
             query?: {
                 provider?: string;
+                /** @description Exact target key. */
+                target?: string;
                 ok?: boolean;
                 /** @description Page size, 1–100 (default 50). */
                 limit?: components["parameters"]["Limit"];
@@ -1362,6 +1480,10 @@ export interface operations {
     adminAudit: {
         parameters: {
             query?: {
+                /** @description Actor user id. */
+                actor?: number;
+                /** @description Action prefix, e.g. "user.". */
+                action?: string;
                 /** @description Page size, 1–100 (default 50). */
                 limit?: components["parameters"]["Limit"];
                 /** @description next_cursor from the previous page. */
@@ -1385,6 +1507,149 @@ export interface operations {
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
             403: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    adminUserNotifications: {
+        parameters: {
+            query?: {
+                /** @description Page size, 1–100 (default 50). */
+                limit?: components["parameters"]["Limit"];
+                /** @description next_cursor from the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of notifications. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPage"];
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    adminCancelWatches: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    ids: number[];
+                    reason?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Ids that were active or paused and are now cancelled. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        cancelled: number[];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    adminPollErrors: {
+        parameters: {
+            query?: {
+                /** @description Window, 1–720 (default 24). */
+                hours?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Up to 10 groups, most frequent first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        hours: number;
+                        items: {
+                            provider: string;
+                            error: string;
+                            count: number;
+                            /** Format: date-time */
+                            last_at: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            429: components["responses"]["Error"];
+            500: components["responses"]["Error"];
+        };
+    };
+    adminBroadcast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    text: string;
+                    /** @enum {string} */
+                    lang?: "" | "en" | "ru" | "ka";
+                    dry_run?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Recipient count; queued=false for a dry run. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        recipients: number;
+                        queued: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            413: components["responses"]["Error"];
             429: components["responses"]["Error"];
             500: components["responses"]["Error"];
         };

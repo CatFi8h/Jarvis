@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"jarvis-bot/internal/store/storedb"
 )
@@ -75,7 +76,14 @@ func (u *Users) UpsertFromTelegram(ctx context.Context, tgID int64, username, fi
 	if err != nil {
 		return User{}, fmt.Errorf("upsert user %d: %w", tgID, err)
 	}
+	u.markActive(ctx, usr.ID)
 	return u.promote(ctx, usr)
+}
+
+// markActive records today's activity for the DAU chart. Best effort: a
+// failure here must not fail the request that touched the user.
+func (u *Users) markActive(ctx context.Context, id int64) {
+	_ = u.q.MarkActiveDay(ctx, storedb.MarkActiveDayParams{Day: BusinessDay(time.Now()), UserID: id})
 }
 
 // Ensure returns the user for tgID, creating a bare row if needed.
@@ -125,6 +133,7 @@ func (u *Users) SetLang(ctx context.Context, id int64, lang string) error {
 
 // TouchLastSeen records activity.
 func (u *Users) TouchLastSeen(ctx context.Context, id int64) error {
+	u.markActive(ctx, id)
 	return u.q.TouchLastSeen(ctx, id)
 }
 

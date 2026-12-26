@@ -366,6 +366,8 @@ func TestAdmin(t *testing.T) {
 		{"PATCH", "/api/v1/admin/users/1", map[string]any{"plan": "free"}}, {"GET", "/api/v1/admin/watches", nil},
 		{"GET", "/api/v1/admin/poll-runs", nil}, {"GET", "/api/v1/admin/settings", nil},
 		{"PUT", "/api/v1/admin/settings", map[string]any{"alert_repeat": "15m"}}, {"GET", "/api/v1/admin/audit", nil},
+		{"GET", "/api/v1/admin/users/1/notifications", nil}, {"POST", "/api/v1/admin/watches/cancel", map[string]any{"ids": []int{1}}},
+		{"GET", "/api/v1/admin/poll-errors", nil}, {"POST", "/api/v1/admin/broadcast", map[string]any{"text": "hi"}},
 	}
 	for _, c := range adminPaths {
 		if got, out := e.call(c.m, c.p, 50, c.b); got != 403 || code(out) != "forbidden" {
@@ -376,6 +378,17 @@ func TestAdmin(t *testing.T) {
 	st := e.mustStatus(200, "GET", "/api/v1/admin/stats", 900, nil)
 	if obj(st["users"])["total"] != float64(2) || obj(st["active_watches"])["gr"] != float64(1) || len(st["polls_per_hour"].([]any)) == 0 {
 		t.Fatalf("stats %v", st)
+	}
+	k := obj(st["kpis"])
+	if obj(k["users"])["value"] != float64(2) || obj(k["new_7d"])["prev"] != float64(0) || obj(k["active_watches"])["prev"] != nil {
+		t.Fatalf("kpis %v", k)
+	}
+	top := st["top_targets"].([]any)
+	if len(top) != 1 || obj(top[0])["label"] != "Batumi→Tbilisi" || obj(top[0])["date"] != tomorrow() || obj(top[0])["count"] != float64(1) {
+		t.Fatalf("top targets %v", top)
+	}
+	if pc := obj(st["providers"].([]any)[0]); pc["name"] != "gr" || pc["last_ok"] == nil || pc["polls_1h"] == float64(0) {
+		t.Fatalf("provider card %v", pc)
 	}
 	us := e.mustStatus(200, "GET", "/api/v1/admin/users?q=50", 900, nil)
 	items := us["items"].([]any)
@@ -399,21 +412,42 @@ func TestAdmin(t *testing.T) {
 	}
 	e.mustStatus(404, "PATCH", "/api/v1/admin/users/99999", 900, map[string]any{"plan": "free"})
 
-	aw := e.mustStatus(200, "GET", "/api/v1/admin/watches?status=active&provider=gr&user_id="+uid, 900, nil)
+	aw := e.mustStatus(200, "GET", "/api/v1/admin/watches?status=active&provider=gr&date="+tomorrow()+"&user_id="+uid, 900, nil)
 	if len(aw["items"].([]any)) != 1 || obj(aw["items"].([]any)[0])["telegram_id"] != float64(50) {
 		t.Fatalf("admin watches %v", aw)
 	}
+	if aw := e.mustStatus(200, "GET", "/api/v1/admin/watches?date=2001-01-01", 900, nil); len(aw["items"].([]any)) != 0 {
+		t.Fatalf("date filter %v", aw)
+	}
+	e.mustStatus(400, "GET", "/api/v1/admin/watches?date=tomorrow", 900, nil)
+	wid := int64(obj(aw["items"].([]any)[0])["id"].(float64))
+	e.mustStatus(404, "GET", "/api/v1/admin/users/99999/notifications", 900, nil)
 	if pr := e.mustStatus(200, "GET", "/api/v1/admin/poll-runs?provider=gr&ok=true", 900, nil); len(pr["items"].([]any)) == 0 {
 		t.Fatalf("poll runs %v", pr)
+	}
+	if _, err := e.d.Pool.Exec(ctx, `DELETE FROM app_settings WHERE key = 'nike.check_interval'`); err != nil {
+		t.Fatal(err)
 	}
 	set := e.mustStatus(200, "PUT", "/api/v1/admin/settings", 900, map[string]any{"gr.check_interval": "90s", "quota.free.max_active_watches": 7})
 	found := 0
 	for _, it := range set["items"].([]any) {
-		if k := obj(it)["key"]; (k == "gr.check_interval" && obj(it)["value"] == "90s") || (k == "quota.free.max_active_watches" && obj(it)["value"] == float64(7)) {
-			found++
+		x := obj(it)
+		switch x["key"] {
+		case "gr.check_interval":
+			if x["value"] == "90s" && x["default"] == "60s" && x["min"] == "1m" && x["type"] == "duration" && obj(x["updated_by"])["user_id"] == float64(me.ID) {
+				found++
+			}
+		case "quota.free.max_active_watches":
+			if x["value"] == float64(7) && x["min"] == float64(1) && x["max"] == float64(1000) {
+				found++
+			}
+		case "nike.check_interval": // not seeded: default only
+			if x["value"] == nil && x["updated_at"] == nil && x["default"] == "10m" {
+				found++
+			}
 		}
 	}
-	if found != 2 {
+	if found != 3 {
 		t.Fatalf("settings %v", set)
 	}
 	for _, bad := range []map[string]any{{"gr.check_interval": "5s"}, {"no.such.key": 1}, {"gr.max_rps": "fast"}, {"heartbeat_every": "1m"}} {
@@ -421,15 +455,63 @@ func TestAdmin(t *testing.T) {
 			t.Fatalf("bad setting %v accepted: %v", bad, out)
 		}
 	}
+	if pe := e.mustStatus(200, "GET", "/api/v1/admin/poll-errors?hours=1", 900, nil); pe["hours"] != float64(1) {
+		t.Fatalf("poll errors %v", pe)
+	}
+	e.mustStatus(400, "GET", "/api/v1/admin/poll-errors?hours=0", 900, nil)
+
+	// Bulk cancel: only live watches change; a repeat is a no-op.
+	if c := e.mustStatus(200, "POST", "/api/v1/admin/watches/cancel", 900, map[string]any{"ids": []int64{wid, 99999}, "reason": "cleanup"}); len(c["cancelled"].([]any)) != 1 {
+		t.Fatalf("cancel %v", c)
+	}
+	if c := e.mustStatus(200, "POST", "/api/v1/admin/watches/cancel", 900, map[string]any{"ids": []int64{wid}}); len(c["cancelled"].([]any)) != 0 {
+		t.Fatalf("re-cancel %v", c)
+	}
+	e.mustStatus(400, "POST", "/api/v1/admin/watches/cancel", 900, map[string]any{"ids": []int64{}})
+
+	// Broadcast: preview counts, send queues one system notification per reachable user.
+	if b := e.mustStatus(200, "POST", "/api/v1/admin/broadcast", 900, map[string]any{"text": "Maintenance <tonight>", "dry_run": true}); b["recipients"] != float64(2) || b["queued"] != false {
+		t.Fatalf("broadcast preview %v", b)
+	}
+	if b := e.mustStatus(200, "POST", "/api/v1/admin/broadcast", 900, map[string]any{"text": "x", "lang": "ru", "dry_run": true}); b["recipients"] != float64(0) {
+		t.Fatalf("broadcast ru preview %v", b)
+	}
+	if b := e.mustStatus(200, "POST", "/api/v1/admin/broadcast", 900, map[string]any{"text": "Maintenance <tonight>"}); b["recipients"] != float64(2) || b["queued"] != true {
+		t.Fatalf("broadcast %v", b)
+	}
+	e.mustStatus(400, "POST", "/api/v1/admin/broadcast", 900, map[string]any{"text": "  "})
+	e.mustStatus(400, "POST", "/api/v1/admin/broadcast", 900, map[string]any{"text": "x", "lang": "de"})
+	n := e.mustStatus(200, "GET", "/api/v1/notifications", 50, nil)
+	if first := obj(n["items"].([]any)[0]); first["kind"] != "system" || first["text"] != "📢 Maintenance <tonight>" {
+		t.Fatalf("broadcast notification %v", first)
+	}
+	if n := e.mustStatus(200, "GET", "/api/v1/admin/users/"+uid+"/notifications", 900, nil); len(n["items"].([]any)) != 1 || obj(n["items"].([]any)[0])["kind"] != "system" {
+		t.Fatalf("admin user notifications %v", n)
+	}
+
+	// Every mutation is in the audit log with its actor.
 	au := e.mustStatus(200, "GET", "/api/v1/admin/audit?limit=100", 900, nil)
 	acts := map[string]bool{}
 	for _, it := range au["items"].([]any) {
-		acts[obj(it)["action"].(string)] = true
+		x := obj(it)
+		acts[x["action"].(string)] = true
+		if x["action"] != "user.promote_admin" && x["action"] != "auth.login" && x["actor_user_id"] != float64(me.ID) {
+			t.Fatalf("audit entry without the admin as actor: %v", x)
+		}
 	}
-	for _, a := range []string{"user.ban", "user.unban", "user.role", "settings.update", "user.promote_admin"} {
+	for _, a := range []string{"user.ban", "user.unban", "user.role", "settings.update", "user.promote_admin", "watch.cancel_bulk", "broadcast.send"} {
 		if !acts[a] {
 			t.Fatalf("audit lacks %s: %v", a, acts)
 		}
+	}
+	f := e.mustStatus(200, "GET", fmt.Sprintf("/api/v1/admin/audit?action=user.&actor=%d", me.ID), 900, nil)
+	for _, it := range f["items"].([]any) {
+		if x := obj(it); !strings.HasPrefix(x["action"].(string), "user.") || x["actor_name"] == nil {
+			t.Fatalf("audit filter %v", x)
+		}
+	}
+	if len(f["items"].([]any)) < 3 {
+		t.Fatalf("audit filter found %v", f)
 	}
 }
 

@@ -11,6 +11,7 @@
 //	jarvis [serve]                  connect to Postgres, migrate (MIGRATE_ON_START), run the bot
 //	jarvis migrate up|down|status   manage the schema without starting the bot
 //	jarvis import-json [flags]      one-time move of the old JSON state into Postgres
+//	jarvis seed-dev [flags]         fill a local dev database with fake data (admin panel)
 package main
 
 import (
@@ -28,6 +29,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"jarvis-bot/internal/bot"
+	"jarvis-bot/internal/devseed"
 	"jarvis-bot/internal/importjson"
 	"jarvis-bot/internal/platform/config"
 	"jarvis-bot/internal/platform/db"
@@ -39,7 +41,10 @@ const usage = `usage:
   jarvis [serve]                  run the bot (default)
   jarvis migrate up|down|status   manage the database schema
   jarvis import-json [--subscribers FILE] [--searches FILE] [--dry-run]
-                                  import subscribers.json / gr_searches.json`
+                                  import subscribers.json / gr_searches.json
+  jarvis seed-dev [--users N] [--db NAME]
+                                  wipe + fill a local dev database (default jarvis_dev,
+                                  next to DATABASE_URL's) and time the admin queries`
 
 func main() {
 	_ = godotenv.Load() // optional; real env vars win over .env
@@ -58,6 +63,8 @@ func main() {
 		err = migrate(args)
 	case "import-json":
 		err = importJSON(args)
+	case "seed-dev":
+		err = seedDev(args)
 	case "help", "-h", "--help":
 		fmt.Println(usage)
 		return
@@ -197,6 +204,23 @@ func importJSON(args []string) error {
 	}
 	sum.Print(os.Stdout)
 	return nil
+}
+
+func seedDev(args []string) error {
+	fs := flag.NewFlagSet("seed-dev", flag.ContinueOnError)
+	users := fs.Int("users", 10_000, "fake users to create")
+	name := fs.String("db", "jarvis_dev", "dev database (must end in _dev; wiped first)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.MigrateFromEnv()
+	if err != nil {
+		return err
+	}
+	platformlog.Setup(cfg.Log)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	return devseed.Run(ctx, cfg.DB.URL, devseed.Options{Users: *users, Database: *name, Out: os.Stdout})
 }
 
 // tbilisi is GR's business time zone (dates of searches are local dates).

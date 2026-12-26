@@ -209,6 +209,21 @@ and gets a session cookie. `ADMIN_TELEGRAM_IDS` (comma-separated user ids)
 makes those users admins. Each plan has a quota of active watches
 (`quota.free.max_active_watches`, default 5, in `app_settings`).
 
+Admins get an **Admin** tab (web and Mini App, `/admin`): a dashboard (users,
+DAU, active watches, alerts today with week-over-week change; provider health
+with a banner when a circuit breaker is open; alerts/day, poll success + p95
+latency, most watched routes), user moderation (ban/unban, admin role —
+confirmed and audited), watches with filters and bulk cancel, poll runs with
+the top errors, a settings form for `app_settings` (changes apply within 30 s,
+no restart), the audit log, and a broadcast to all users through the outbox.
+Screenshots: [`docs/screenshots/t10/`](docs/screenshots/t10/).
+
+To try it at size: `make db-up && make seed-dev` creates a separate local
+`jarvis_dev` database with 10k fake users, watches, 48 h of poll runs and 30
+days of alerts, then prints how long each admin query takes (budget 100 ms).
+It only works against a local Postgres and never touches your real database;
+point `DATABASE_URL` at `jarvis_dev` to browse it.
+
 ### Intervals, rate limits, heartbeat
 
 These live in the `app_settings` table (changes apply within 30 s, no restart):

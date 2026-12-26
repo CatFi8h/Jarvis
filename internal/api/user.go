@@ -579,12 +579,17 @@ type notificationJSON struct {
 }
 
 func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
+	p := principal(r)
+	s.writeNotifications(w, r, p.UserID, p.Lang)
+}
+
+// writeNotifications writes a page of userID's notifications rendered in lang.
+func (s *Server) writeNotifications(w http.ResponseWriter, r *http.Request, userID int64, lang string) {
 	limit, before, ok := page(w, r)
 	if !ok {
 		return
 	}
-	p := principal(r)
-	rows, err := s.d.Reads.UserNotifications(r.Context(), p.UserID, before, limit+1)
+	rows, err := s.d.Reads.UserNotifications(r.Context(), userID, before, limit+1)
 	if err != nil {
 		internal(w, r, "notifications", err)
 		return
@@ -598,7 +603,7 @@ func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(n.Payload, &pl)
 		text := pl.Text
 		if pl.Msg.Key != "" {
-			text = i18n.Render(p.Lang, pl.Msg)
+			text = i18n.Render(lang, pl.Msg)
 		}
 		items = append(items, notificationJSON{ID: n.ID, Kind: n.Kind, Status: n.Status, Text: text,
 			WatchID: n.WatchID, CreatedAt: n.CreatedAt, SentAt: n.SentAt})

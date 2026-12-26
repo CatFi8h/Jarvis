@@ -253,3 +253,23 @@ func TestDailyExpiryInTbilisiTime(t *testing.T) {
 		t.Fatalf("expiry runs: %v", st.expiredAt)
 	}
 }
+
+// An admin changing <provider>.check_interval applies to the next scheduled
+// poll without a restart (the scheduler reads the setting every time).
+func TestIntervalChangeAppliesWithoutRestart(t *testing.T) {
+	p := newFakeProvider()
+	st := newFakeStore(fakeWatch(1, 1, "A"))
+	set := fakeSettings{"fake.check_interval": time.Minute, "fake.max_rps": 10.0}
+	s, c := newTestScheduler(p, st, set)
+	run(s, c, 10*time.Minute)
+	if n := p.count("A"); n < 8 {
+		t.Fatalf("polled %d times in 10 min at 1/min", n)
+	}
+	before := p.count("A")
+	set["fake.check_interval"] = 20 * time.Minute
+	run(s, c, 60*time.Minute)
+	// One poll already scheduled at the old interval, then ~3 at 20 min (±20 %).
+	if n := p.count("A") - before; n < 3 || n > 5 {
+		t.Fatalf("polled %d times in 60 min after switching to 20 min", n)
+	}
+}

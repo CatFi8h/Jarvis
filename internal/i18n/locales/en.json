@@ -128,5 +128,6 @@
   "nike.alert": "🔥 <b>BACK IN STOCK — {style}</b>\n{sizes}\nhttps://www.nike.com/t/-/{style}",
   "nike.warning": "⚠️ Nike watch #{id}: {detail}",
   "nike.expired": "🗓 Nike watch #{id} expired.",
-  "quota_exceeded": "⚠️ Your plan allows {max} active watches. Cancel one (/gr_list, /gr_cancel) to add another."
+  "quota_exceeded": "⚠️ Your plan allows {max} active watches. Cancel one (/gr_list, /gr_cancel) to add another.",
+  "broadcast": "📢 {text}"
 }

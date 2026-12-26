@@ -128,5 +128,6 @@
   "nike.alert": "🔥 <b>СНОВА В НАЛИЧИИ — {style}</b>\n{sizes}\nhttps://www.nike.com/t/-/{style}",
   "nike.warning": "⚠️ Nike, отслеживание #{id}: {detail}",
   "nike.expired": "🗓 Nike, отслеживание #{id} истекло.",
-  "quota_exceeded": "⚠️ Ваш тариф позволяет {max} активных отслеживаний. Отмените одно (/gr_list, /gr_cancel), чтобы добавить новое."
+  "quota_exceeded": "⚠️ Ваш тариф позволяет {max} активных отслеживаний. Отмените одно (/gr_list, /gr_cancel), чтобы добавить новое.",
+  "broadcast": "📢 {text}"
 }

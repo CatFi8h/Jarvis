@@ -133,9 +133,24 @@ FROM watches w JOIN users u ON u.id = w.user_id
 WHERE (sqlc.narg(status)::text IS NULL OR w.status = sqlc.narg(status))
   AND (sqlc.narg(provider)::text IS NULL OR w.provider = sqlc.narg(provider))
   AND (sqlc.narg(user_id)::bigint IS NULL OR w.user_id = sqlc.narg(user_id))
+  AND (sqlc.narg(date)::text IS NULL OR w.params->>'date' = sqlc.narg(date))
   AND (sqlc.narg(before_id)::bigint IS NULL OR w.id < sqlc.narg(before_id))
 ORDER BY w.id DESC
 LIMIT @lim;
 
 -- name: CountActiveWatchesByProvider :many
 SELECT provider, count(*)::int AS n FROM watches WHERE status = 'active' GROUP BY provider ORDER BY provider;
+
+-- name: TopActiveTargets :many
+-- Active watches per (provider, target): the dashboard's top routes/dates.
+SELECT provider, target_key, count(*)::int AS n
+FROM watches WHERE status = 'active'
+GROUP BY provider, target_key
+ORDER BY n DESC, target_key
+LIMIT 10;
+
+-- name: AdminCancelWatches :many
+-- Bulk cancel; only active/paused rows change. Returns the cancelled ids.
+UPDATE watches SET status = 'cancelled'
+WHERE id = ANY(@ids::bigint[]) AND status IN ('active', 'paused')
+RETURNING id;

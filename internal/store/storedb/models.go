@@ -85,6 +85,11 @@ type User struct {
 	GrHeartbeatOff bool       `json:"gr_heartbeat_off"`
 }
 
+type UserActivityDay struct {
+	Day    time.Time `json:"day"`
+	UserID int64     `json:"user_id"`
+}
+
 type Watch struct {
 	ID             int64           `json:"id"`
 	UserID         int64           `json:"user_id"`
