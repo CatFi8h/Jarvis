@@ -119,7 +119,9 @@
     "screenshotAlt": "Train Watch on a phone",
     "title": "Sign in with Telegram",
     "widgetUnavailable": "Sign-in is starting up — try again in a moment.",
-    "openBot": "Open in Telegram"
+    "openBot": "Open in Telegram",
+    "errorFailed": "Sign-in didn't work — please try again.",
+    "errorBanned": "This account is banned."
   },
   "admin": {
     "title": "Admin",
@@ -277,7 +279,8 @@
       "recipients": "Will reach {{count}} users:",
       "confirm": "Send this message to {{count}} users? This can't be undone.",
       "queued": "Queued for {{count}} users."
-    }
+    },
+    "app": "Version {{version}} ({{commit}}), started {{since}}"
   },
   "notFound": {
     "title": "Page not found",

@@ -320,6 +320,7 @@ func RequireAdmin(next http.Handler) http.Handler {
 func (s *Service) LoginRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/telegram-webapp", s.handleWebAppLogin)
 	mux.HandleFunc("POST /api/v1/auth/telegram-login", s.handleWidgetLogin)
+	mux.HandleFunc("GET /api/v1/auth/telegram-login/callback", s.handleWidgetRedirect)
 	mux.Handle("POST /api/v1/auth/logout", s.Middleware(RequireUser(http.HandlerFunc(s.handleLogout))))
 }
 
@@ -386,6 +387,38 @@ func (s *Service) handleWidgetLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	p, csrf, err := s.startSession(w, r, tu, "telegram-login")
 	s.loginResponse(w, p, csrf, err)
+}
+
+// handleWidgetRedirect is the Login Widget's redirect mode (data-auth-url):
+// Telegram sends the browser here with the signed user fields in the query.
+// The page's CSP forbids eval, which the widget's callback mode (data-onauth)
+// needs, so the web login uses this. Success → session cookies + redirect to
+// "/"; failure → back to /login?error=<code>.
+func (s *Service) handleWidgetRedirect(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	fields := make(map[string]string, len(q))
+	for k, v := range q {
+		if len(v) != 1 {
+			http.Redirect(w, r, "/login?error="+CodeBadSignature, http.StatusSeeOther)
+			return
+		}
+		fields[k] = v[0]
+	}
+	tu, err := VerifyLoginWidget(fields, s.botToken, LoginWidgetMaxAge, s.now())
+	if err == nil {
+		_, _, err = s.startSession(w, r, tu, "telegram-login")
+	}
+	switch {
+	case err == nil:
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+	case errors.Is(err, ErrBanned):
+		http.Redirect(w, r, "/login?error="+CodeBanned, http.StatusSeeOther)
+	case errors.Is(err, ErrBadSignature):
+		http.Redirect(w, r, "/login?error="+CodeBadSignature, http.StatusSeeOther)
+	default:
+		platformlog.For("auth").Error("widget redirect login", "err", err)
+		http.Redirect(w, r, "/login?error=internal", http.StatusSeeOther)
+	}
 }
 
 func (s *Service) handleLogout(w http.ResponseWriter, r *http.Request) {

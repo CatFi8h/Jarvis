@@ -1,0 +1,7 @@
+# HTTPS for the app. Caddy gets and renews the Let's Encrypt certificate for
+# $DOMAIN by itself (ports 80 and 443 must be open and DNS must point here).
+# Security headers (CSP, HSTS, …) are set by the app.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy jarvis:8090
+}

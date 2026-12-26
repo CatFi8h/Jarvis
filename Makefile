@@ -9,8 +9,12 @@ PNPM    ?= npx --yes pnpm@12.30.1
 
 .PHONY: build test vet lint run docker sqlc sqlc-check db-up seed-dev migrate-status openapi-lint web web-check web-dev
 
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null)
+LDFLAGS := -X jarvis-bot/internal/platform/buildinfo.Version=$(VERSION) -X jarvis-bot/internal/platform/buildinfo.Commit=$(COMMIT)
+
 build:
-	go build -o $(BIN) ./cmd/jarvis
+	go build -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/jarvis
 
 test:
 	go test ./...
@@ -25,7 +29,7 @@ run:
 	go run ./cmd/jarvis
 
 docker:
-	docker build -t $(IMAGE) .
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t $(IMAGE) .
 
 # Regenerate internal/store/storedb from internal/store/queries/*.sql.
 sqlc:

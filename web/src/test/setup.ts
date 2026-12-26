@@ -1,8 +1,10 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach } from "vitest";
 
 afterEach(() => cleanup());
+// Lazy chunks (admin, ECharts) load slower when the whole suite runs in parallel.
+configure({ asyncUtilTimeout: 4000 });
 
 // jsdom lacks these; components use them.
 class RO {

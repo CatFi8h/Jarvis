@@ -1,12 +1,13 @@
-# Run anywhere with Docker:  docker compose up -d --build
-# Bot + Postgres + a cloudflared quick tunnel for the Mini App. The bot
-# discovers the tunnel's random URL itself, so .env needs no WEBAPP_URL.
-# All state lives in Postgres (named volume `pgdata`). ./data is mounted at
-# /data (the bot's working dir) for an optional request.curl and for
-# `jarvis import-json` of the old JSON files. restart: unless-stopped brings
-# everything back after a crash or reboot (as long as Docker starts on boot).
+# Development database: Postgres 17 for run.sh, `go run` and the DB tests.
 #
-# Local dev without the bot: docker compose up -d postgres  (or: make db-up)
+#   make db-up        (docker compose up -d --wait postgres)
+#
+# Full stacks live in deploy/: deploy/home/compose.yml (this machine +
+# Cloudflare Tunnel; `./run.sh docker up -d`) and deploy/vps/compose.yml
+# (VPS + Caddy). Both use the project name "jarvis", so they share this
+# Postgres data volume on the same machine.
+name: jarvis
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -24,27 +25,6 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-    restart: unless-stopped
-
-  bot:
-    build: .
-    env_file: .env
-    environment:
-      # Inside compose the DB is the `postgres` service, whatever .env says.
-      DATABASE_URL: postgres://jarvis:${POSTGRES_PASSWORD}@postgres:5432/jarvis?sslmode=disable
-      WEBAPP_ADDR: ":8090"
-      WEBAPP_URL: ""
-      WEBAPP_TUNNEL_METRICS: http://tunnel:20241
-    volumes:
-      - ./data:/data
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: unless-stopped
-
-  tunnel:
-    image: cloudflare/cloudflared:2026.9.0
-    command: tunnel --no-autoupdate --metrics 0.0.0.0:20241 --url http://bot:8090
     restart: unless-stopped
 
 volumes:

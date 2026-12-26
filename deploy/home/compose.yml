@@ -1,0 +1,88 @@
+# Run at home (an always-on machine) with Cloudflare Tunnel in front — no open
+# ports, no public IP needed. See docs/deploy-home.md.
+#
+# Two tunnel modes, picked with COMPOSE_PROFILES in .env:
+#   named  (recommended)  your hostname (DOMAIN) through a Cloudflare named
+#                         tunnel; needs TUNNEL_TOKEN. Mini App + web login.
+#   quick                 a random trycloudflare.com URL the bot discovers by
+#                         itself; Mini App only (the URL changes on restart,
+#                         so the Login Widget can't be set up). Leave DOMAIN empty.
+#
+#   ./run.sh docker up -d          (uses the repo's .env)
+#   ./run.sh docker logs -f jarvis
+#
+# The project is named "jarvis" like the repo-root compose file, so the
+# Postgres data volume is the same one `make db-up` uses.
+name: jarvis
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: jarvis
+      POSTGRES_DB: jarvis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432" # this machine only (tools, backups)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jarvis -d jarvis"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    logging: *logging
+
+  jarvis:
+    # Pulled from GHCR when available; `--build` builds from this checkout.
+    image: ${JARVIS_IMAGE:-ghcr.io/catfi8h/jarvis}:${JARVIS_TAG:-latest}
+    build:
+      context: ../..
+    env_file:
+      - path: ../../.env
+        required: false
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgres://jarvis:${POSTGRES_PASSWORD}@postgres:5432/jarvis?sslmode=disable
+      WEBAPP_ADDR: ":8090"
+      # named: fixed URL from DOMAIN. quick: empty → discovered from the tunnel
+      # (a fixed WEBAPP_URL always wins over discovery).
+      WEBAPP_URL: ${DOMAIN:+https://${DOMAIN}}
+      WEBAPP_TUNNEL_METRICS: http://tunnel-quick:20241
+    volumes:
+      - ../../data:/data:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 15s
+    logging: *logging
+
+  tunnel-named:
+    profiles: [named]
+    image: cloudflare/cloudflared:2026.9.0
+    # The public hostname → http://jarvis:8090 mapping is configured in the
+    # Cloudflare dashboard (Zero Trust → Networks → Tunnels).
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-} # from Zero Trust → Tunnels → your tunnel
+    depends_on:
+      - jarvis
+    restart: unless-stopped
+    logging: *logging
+
+  tunnel-quick:
+    profiles: [quick]
+    image: cloudflare/cloudflared:2026.9.0
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:20241 --url http://jarvis:8090
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  pgdata:

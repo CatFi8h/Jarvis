@@ -35,6 +35,10 @@
     {
       "name": "admin",
       "description": "Operator endpoints (admin role only)."
+    },
+    {
+      "name": "ops",
+      "description": "Health checks (outside /api/v1, no auth)."
     }
   ],
   "security": [
@@ -1530,6 +1534,102 @@
           }
         }
       }
+    },
+    "/healthz": {
+      "get": {
+        "tags": [
+          "ops"
+        ],
+        "operationId": "healthz",
+        "summary": "Liveness",
+        "security": [],
+        "servers": [
+          {
+            "url": "https://trains.yurchenko.dev"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The process serves HTTP.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "ops"
+        ],
+        "operationId": "readyz",
+        "summary": "Readiness: DB answers, migrations applied",
+        "security": [],
+        "servers": [
+          {
+            "url": "https://trains.yurchenko.dev"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ready.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyState"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not ready; the body says which part failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyState"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/auth/telegram-login/callback": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "loginWidgetCallback",
+        "summary": "Login Widget redirect (data-auth-url)",
+        "description": "Telegram redirects the browser here with the signed user fields (id, first_name, username, photo_url, auth_date, hash) as query parameters. Success sets the session cookies and redirects to /; failure redirects to /login?error=<code>.",
+        "security": [],
+        "responses": {
+          "303": {
+            "description": "Redirect to / (logged in) or /login?error=… (failed).",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2421,7 +2521,8 @@
           "polls_per_hour",
           "providers",
           "kpis",
-          "top_targets"
+          "top_targets",
+          "app"
         ],
         "properties": {
           "users": {
@@ -2569,6 +2670,31 @@
                 "count": {
                   "type": "integer"
                 }
+              }
+            }
+          },
+          "app": {
+            "type": "object",
+            "required": [
+              "version",
+              "commit",
+              "started_at",
+              "uptime_s"
+            ],
+            "description": "This instance's build and uptime.",
+            "properties": {
+              "version": {
+                "type": "string"
+              },
+              "commit": {
+                "type": "string"
+              },
+              "started_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "uptime_s": {
+                "type": "integer"
               }
             }
           }
@@ -2921,6 +3047,55 @@
               "null"
             ],
             "description": "Value a week earlier; null = no history."
+          }
+        }
+      },
+      "ReadyState": {
+        "type": "object",
+        "required": [
+          "ok",
+          "db",
+          "migrations",
+          "leader",
+          "version",
+          "started_at",
+          "uptime_s"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "db": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "error"
+            ]
+          },
+          "migrations": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "pending",
+              "error"
+            ]
+          },
+          "leader": {
+            "type": "boolean",
+            "description": "This instance runs the Telegram listener, scheduler and sender."
+          },
+          "version": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "uptime_s": {
+            "type": "integer"
           }
         }
       }

@@ -42,6 +42,7 @@ const stats = {
       error_rate_1h: 0.05,
     },
   ],
+  app: { version: "1.4.0", commit: "abcdef1234", started_at: "2027-01-01T00:00:00Z", uptime_s: 60 },
   top_targets: [
     {
       provider: "gr",
@@ -139,6 +140,7 @@ describe("admin panel", () => {
     expect(screen.getByTestId("provider-gr")).toHaveTextContent("Breaker open");
     expect(screen.getByTestId("provider-gr")).toHaveTextContent("5.0% (3/60)");
     expect(screen.getAllByText("Admin").length).toBeGreaterThan(0); // nav visible to admins
+    expect(screen.getByText(/Version 1\.4\.0 \(abcdef1\)/)).toBeInTheDocument();
   });
 
   it("users: drawer, ban only after confirm, load more uses the cursor", async () => {

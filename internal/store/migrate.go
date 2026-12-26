@@ -61,6 +61,15 @@ func MigrateDownTo(ctx context.Context, db *sql.DB, version int64) error {
 	return nil
 }
 
+// Pending reports whether any embedded migration is not applied yet.
+func Pending(ctx context.Context, db *sql.DB) (bool, error) {
+	p, err := provider(db)
+	if err != nil {
+		return false, err
+	}
+	return p.HasPending(ctx)
+}
+
 // MigrationStatus is one migration's state.
 type MigrationStatus struct {
 	Version   int64

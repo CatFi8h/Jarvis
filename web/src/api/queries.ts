@@ -190,10 +190,6 @@ export function usePatchMe() {
   });
 }
 
-export async function loginWithWidget(fields: Record<string, string | number>): Promise<void> {
-  unwrap(await client.POST("/auth/telegram-login", { body: fields as Schemas["WidgetLogin"] }));
-}
-
 export function useLogout() {
   const qc = useQueryClient();
   return useMutation({

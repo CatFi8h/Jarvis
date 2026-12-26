@@ -92,20 +92,40 @@ api/openapi.yaml         OpenAPI 3.1 contract for /api/v1 — JSON-compatible YA
 sqlc.yaml                sqlc config: queries/*.sql → internal/store/storedb
 .golangci.yml            govet, staticcheck, errcheck, ineffassign, unused, gofmt
 .github/workflows/ci.yml CI on push/PR
-run.sh                   local runner: build + cloudflared quick tunnel + bot
-                         (fg | start | stop | restart | status | logs), state in .run/
-Dockerfile               node stage (pnpm build web/) → Go build (embeds dist) →
-                         alpine image, state in /data
-docker-compose.yml       postgres (healthcheck, pgdata volume, 127.0.0.1:5432) +
-                         bot (waits for healthy postgres) + cloudflared tunnel;
-                         ./data mounted at /data (request.curl, import-json input)
+.github/workflows/release.yml after CI passes on master: multi-arch image →
+                         ghcr.io/<owner>/jarvis:<sha> + :latest; deploy job
+                         (environment production, approval) SSHes to the VPS,
+                         pins JARVIS_TAG in /opt/jarvis/.env, pulls, up -d,
+                         waits for /readyz with that version; manual run with
+                         a tag = rollback. Secrets VPS_HOST/USER/SSH_KEY
+                         (+ VPS_KNOWN_HOSTS), var PUBLIC_URL
+run.sh                   local runner: build (version via ldflags) + cloudflared
+                         quick tunnel + bot (fg | start | stop | restart |
+                         status | logs), state in .run/; `run.sh docker …` =
+                         docker compose -f deploy/home/compose.yml --env-file .env
+Dockerfile               node + Go stages on $BUILDPLATFORM (Go cross-compiles
+                         for TARGETOS/ARCH), VERSION/COMMIT build args →
+                         buildinfo ldflags; alpine runtime, user 10001,
+                         HEALTHCHECK wget /healthz, state in /data
+docker-compose.yml       dev Postgres only (make db-up); project name "jarvis"
+deploy/vps/              compose.yml (GHCR image, postgres, caddy 80/443),
+                         Caddyfile ({$DOMAIN} → jarvis:8090), .env.example,
+                         backup.sh (pg_dump -Fc, 14 daily + 8 weekly, rclone
+                         sync to RCLONE_REMOTE), restore.sh, systemd timer
+deploy/home/             compose.yml (jarvis, postgres, cloudflared; profiles
+                         named = TUNNEL_TOKEN + DOMAIN, quick = discovered URL),
+                         same "jarvis" project/volume as the dev compose
+docs/deploy-vps.md, deploy-home.md, runbook.md   ops guides
 data/                    legacy JSON state (subscribers.json, gr_searches.json) for
                          `jarvis import-json`; gitignored
 internal/
   api/                   REST API v1 + the Mini App at /: server.go routes and
                          Deps; middleware.go request id, access log (no
-                         headers/query), panic recovery, security headers (API
-                         not frameable; Mini App is), 64 KB body limit, per-user
+                         headers/query), panic recovery, security headers (all:
+                         nosniff, Referrer-Policy, HSTS, Permissions-Policy;
+                         API/ops: no-store, DENY, CSP none; SPA: appCSP = self
+                         + telegram.org script + oauth.telegram.org frame,
+                         frame-ancestors web.telegram.org), 64 KB body limit, per-user
                          token buckets (20 req/s burst 40; check 1 per 5 s);
                          user.go me/meta (public; bot_username from getMe)/
                          trains (+ book_url)/watches CRUD (+ last_checked_at)/
@@ -120,10 +140,17 @@ internal/
                          action prefix)/broadcast (kind system via outbox);
                          tests validate every response against openapi.yaml
                          (schema_test.go)
+  api/ops.go             GET /healthz, GET /readyz (ReadyFunc: db ping, pending
+                         migrations, leader, version, uptime; 503 if not
+                         ready); OpsServer = ops-only server when the Mini App
+                         is off; shared serve() with graceful shutdown
   auth/                  telegram.go VerifyInitData / VerifyLoginWidget (moved
                          from webapp; widget key = SHA-256(token), 24 h);
                          session.go Service: POST /api/v1/auth/telegram-webapp
-                         | telegram-login | logout, GET /api/v1/me; Middleware
+                         | telegram-login | logout, GET /api/v1/me, GET
+                         /api/v1/auth/telegram-login/callback (Login Widget
+                         redirect mode — data-onauth needs eval, which the CSP
+                         forbids; 303 to / or /login?error=<code>); Middleware
                          (tma header, else jarvis_session cookie; sliding 30 d;
                          CSRF double submit X-CSRF-Token == jarvis_csrf for
                          cookie mutations; banned → 403 account_banned),
@@ -181,15 +208,18 @@ internal/
     storedb/             sqlc-generated code — DO NOT EDIT, `make sqlc`
     storetest/           test helper: fresh schema per test in TEST_DATABASE_URL,
                          migrated, dropped on cleanup; skips if unset
+  platform/buildinfo/    Version/Commit (ldflags -X), Started()
   platform/log/          slog setup (LOG_FORMAT text|json, LOG_LEVEL); For(name)
                          = default logger with component attr
   bot/bot.go             composition root: takes *config.Config + pool, builds tg
                          client + repos, enabled providers (DISABLED_PROVIDERS),
                          one watch.Scheduler, notify.Sender, command handlers
                          (bot.Commands: Name/Handle(lang,…)/StatusLine(lang,…));
-                         Run: Mini App on every instance, lead() under the
-                         leader lock (command menus, menu button / tunnel,
-                         scheduler, sender, Listen)
+                         Run: Mini App (or the ops-only server) on every
+                         instance, lead() under the leader lock (sets the
+                         leader flag for /readyz; command menus, menu button /
+                         tunnel, scheduler, sender, jobs: expired sessions +
+                         store.Retention daily, Listen); ready() for /readyz
   bot/commands.go        dispatch (upserts the sender in private chats, unblocks
                          returning users, picks reply language), /start
                          (welcome + Open app), /help, /status, /lang [en|ru|ka]
@@ -236,6 +266,9 @@ internal/
                          SetMenuButton, APIError{Code, RetryAfter}, Escape;
                          Listen → Update{Message | Callback{ID, From, ChatID,
                          MessageID, Data}}; APIBase for fake servers in tests
+  store/retention.go     Retention.Run: batched deletes of poll_runs,
+                         seat_snapshots, non-pending notifications older than
+                         retention.*_days; store.Pending (goose HasPending)
   devseed/               `make seed-dev`: fake users/watches/poll runs/alerts in a
                          local *_dev database + admin query timings
   importjson/            one-time import of subscribers.json + gr_searches.json
@@ -319,7 +352,8 @@ go run ./cmd/jarvis migrate status   # also: up | down
 cp .env.example .env   # then fill TELEGRAM_BOT_TOKEN, POSTGRES_PASSWORD, DATABASE_URL
 make db-up             # Postgres only, from docker-compose.yml (needed by run.sh / go run)
 ./run.sh               # local: bot + tunnel, foreground (start/stop for background)
-docker compose up -d --build   # anywhere with Docker
+./run.sh docker up -d  # full stack in Docker (deploy/home), this .env
+make docker            # local image with VERSION/COMMIT
 go run ./cmd/jarvis    # bare bot, no tunnel (Mini App only if WEBAPP_URL set)
 ```
 
@@ -403,7 +437,7 @@ in `docs/tasks/` (start with `00-engineer-brief.md`). If you are implementing
 one, follow its task file; this AGENTS.md describes the code **as it is now**
 and must be updated as tasks land.
 
-## Known gaps / current state (as of 2026-12-25)
+## Known gaps / current state (as of 2026-12-26)
 
 - Admin: provider breaker state comes from the scheduler, which only runs on
   the leader; a follower serving the API shows breakers "closed" (the
@@ -422,5 +456,9 @@ and must be updated as tasks land.
 - Nike is still configured process-wide via env (one product for all chats);
   roadmap is per-chat `/nike_watch` like GR.
 - Mini App covers GR only. Quick-tunnel URL changes on every tunnel restart
-  (handled automatically). `run.sh` doesn't auto-start after reboot; compose
-  does (`restart: unless-stopped`).
+  (handled automatically). `run.sh` doesn't auto-start after reboot; the
+  Docker stacks do (`restart: unless-stopped`).
+- Production (T11): the VPS, DNS, BotFather `/setdomain`, GitHub environment
+  + secrets and GHCR package visibility are set up by hand per
+  docs/deploy-vps.md; the repo only carries the files and workflows. The GHCR
+  package is private until made public (or the VPS logs in).

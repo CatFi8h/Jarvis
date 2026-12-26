@@ -1,0 +1,72 @@
+# Production on a VPS: jarvis (image from GHCR) + Postgres + Caddy (HTTPS with
+# automatic Let's Encrypt certificates). Lives in /opt/jarvis with .env next
+# to it — see docs/deploy-vps.md.
+#
+#   docker compose pull && docker compose up -d     deploy / update
+#   JARVIS_TAG=<sha> in .env                        pin a version (rollback)
+#
+# Only Caddy is reachable from outside (80/443). Postgres and the app listen
+# on the compose network only.
+name: jarvis
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: jarvis
+      POSTGRES_DB: jarvis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jarvis -d jarvis"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    logging: *logging
+
+  jarvis:
+    image: ${JARVIS_IMAGE:-ghcr.io/catfi8h/jarvis}:${JARVIS_TAG:-latest}
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://jarvis:${POSTGRES_PASSWORD}@postgres:5432/jarvis?sslmode=disable
+      WEBAPP_ADDR: ":8090"
+      WEBAPP_URL: https://${DOMAIN:?set DOMAIN in .env}
+      WEBAPP_TUNNEL_METRICS: ""
+    volumes:
+      - ./data:/data:ro # optional request.curl / import-json input
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # One bot token allows one Telegram listener; the leader lock in Postgres
+    # keeps a second replica on standby anyway, but run one.
+    restart: unless-stopped
+    stop_grace_period: 15s
+    logging: *logging
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data # certificates — keep this volume
+      - caddy_config:/config
+    depends_on:
+      - jarvis
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

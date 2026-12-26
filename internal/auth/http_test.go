@@ -257,6 +257,31 @@ func TestLoginWidgetAndAdminBootstrap(t *testing.T) {
 	if code, b := do(t, e.client(), "POST", e.srv.URL+"/api/v1/auth/telegram-login", body, nil); code != 401 || errCode(b) != CodeBadSignature {
 		t.Fatalf("tampered widget: %d %v", code, b)
 	}
+	// Redirect mode (data-auth-url): signed fields in the query → cookies + 303 to "/".
+	noFollow := e.client()
+	noFollow.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	qs := neturl.Values{}
+	for k, v := range fields {
+		qs.Set(k, v)
+	}
+	res, err := noFollow.Get(e.srv.URL + "/api/v1/auth/telegram-login/callback?" + qs.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 303 || res.Header.Get("Location") != "/" {
+		t.Fatalf("callback %d %s", res.StatusCode, res.Header.Get("Location"))
+	}
+	if code, _ := do(t, noFollow, "GET", e.srv.URL+"/api/v1/me", nil, nil); code != 200 {
+		t.Fatalf("session after callback: %d", code)
+	}
+	qs.Set("first_name", "Mallory") // tampered
+	res, _ = noFollow.Get(e.srv.URL + "/api/v1/auth/telegram-login/callback?" + qs.Encode())
+	res.Body.Close()
+	if res.StatusCode != 303 || res.Header.Get("Location") != "/login?error="+CodeBadSignature {
+		t.Fatalf("tampered callback %d %s", res.StatusCode, res.Header.Get("Location"))
+	}
+
 	// A regular user is not an admin.
 	c2 := e.client()
 	do(t, c2, "POST", e.srv.URL+"/api/v1/auth/telegram-webapp", map[string]string{"init_data": initData(78, "U")}, nil)

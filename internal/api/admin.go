@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"jarvis-bot/internal/i18n"
+	"jarvis-bot/internal/platform/buildinfo"
 	grprov "jarvis-bot/internal/providers/gr"
 	"jarvis-bot/internal/store"
 	"jarvis-bot/internal/watch"
@@ -131,6 +132,8 @@ func (s *Server) adminStats(w http.ResponseWriter, r *http.Request) {
 		},
 		"active_watches": active, "alerts_per_day": alerts, "polls_per_hour": polls, "providers": providers,
 		"top_targets": top,
+		"app": map[string]any{"version": buildinfo.Version, "commit": buildinfo.Commit,
+			"started_at": buildinfo.Started(), "uptime_s": int64(time.Since(buildinfo.Started()).Seconds())},
 	})
 }
 

@@ -1,0 +1,9 @@
+[Unit]
+Description=Jarvis database backup (pg_dump + off-site copy)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/jarvis
+ExecStart=/opt/jarvis/backup.sh

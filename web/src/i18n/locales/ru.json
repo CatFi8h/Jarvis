@@ -119,7 +119,9 @@
     "screenshotAlt": "Train Watch на телефоне",
     "title": "Войти через Telegram",
     "widgetUnavailable": "Вход запускается — попробуйте через минуту.",
-    "openBot": "Открыть в Telegram"
+    "openBot": "Открыть в Telegram",
+    "errorFailed": "Не удалось войти — попробуйте ещё раз.",
+    "errorBanned": "Этот аккаунт заблокирован."
   },
   "admin": {
     "title": "Админ",
@@ -277,7 +279,8 @@
       "recipients": "Получателей: {{count}}",
       "confirm": "Отправить это сообщение ({{count}} получателей)? Отменить будет нельзя.",
       "queued": "В очереди для {{count}} получателей."
-    }
+    },
+    "app": "Версия {{version}} ({{commit}}), запущена {{since}}"
   },
   "notFound": {
     "title": "Страница не найдена",

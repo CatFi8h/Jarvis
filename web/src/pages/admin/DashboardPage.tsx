@@ -18,7 +18,7 @@ type Stats = Schemas["Stats"];
 const kpiKeys = ["users", "new_7d", "dau", "active_watches", "alerts_today"] as const;
 
 export function DashboardPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const st = useStats();
   if (st.isPending) return <CardSkeletons count={3} />;
   if (st.isError) return <ErrorBox error={st.error} onRetry={() => void st.refetch()} />;
@@ -65,6 +65,13 @@ export function DashboardPage() {
           <TopChart s={s} />
         </Card>
       </div>
+      <p className="text-xs text-muted-foreground">
+        {t("admin.app", {
+          version: s.app.version,
+          commit: s.app.commit ? s.app.commit.slice(0, 7) : "—",
+          since: relativeTime(s.app.started_at, i18n.language),
+        })}
+      </p>
     </div>
   );
 }

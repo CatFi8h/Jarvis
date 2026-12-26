@@ -110,7 +110,10 @@ func newAPI(t *testing.T, admins ...int64) *apiEnv {
 	svc.SecureCookies = false
 	s := New(":0", Deps{Auth: svc, GR: app, Check: sched, Users: users, Watches: watches, Reads: store.NewReads(d.Pool),
 		Settings: settings, Audit: store.NewAudit(d.Pool), Quotas: quotas, Providers: []string{"gr"},
-		AppURL: func() string { return "https://app.example" }, Web: webui.Handler()})
+		AppURL: func() string { return "https://app.example" }, Web: webui.Handler(),
+		Ready: func(context.Context) ReadyState {
+			return ReadyState{OK: true, DB: "ok", Migrations: "ok", Version: "test"}
+		}})
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 	return &apiEnv{t: t, srv: srv, s: s, d: d, users: users, ws: watches, gr: fx}
@@ -379,6 +382,9 @@ func TestAdmin(t *testing.T) {
 	if obj(st["users"])["total"] != float64(2) || obj(st["active_watches"])["gr"] != float64(1) || len(st["polls_per_hour"].([]any)) == 0 {
 		t.Fatalf("stats %v", st)
 	}
+	if app := obj(st["app"]); app["version"] != "dev" || app["started_at"] == nil {
+		t.Fatalf("app info %v", app)
+	}
 	k := obj(st["kpis"])
 	if obj(k["users"])["value"] != float64(2) || obj(k["new_7d"])["prev"] != float64(0) || obj(k["active_watches"])["prev"] != nil {
 		t.Fatalf("kpis %v", k)
@@ -566,5 +572,17 @@ func TestPanicRecovery(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/x", nil))
 	if rec.Code != 500 || !strings.Contains(rec.Body.String(), `"internal"`) {
 		t.Fatalf("panic → %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestReadyzOnAPIServer(t *testing.T) {
+	e := newAPI(t)
+	res, err := http.Get(e.srv.URL + "/readyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("readyz %d", res.StatusCode)
 	}
 }
