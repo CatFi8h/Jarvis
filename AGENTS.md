@@ -432,7 +432,8 @@ entry in `.env.example` with a comment, and README if user-facing.
 
 ## Roadmap
 
-Target architecture: `docs/architecture.md`. Work is split into ordered tasks
+Target architecture: `docs/architecture.md`. Phase 2 (buying tickets) research and the
+proposed tasks T13–T18: `docs/purchase-research.md` (draft; nothing built). Work is split into ordered tasks
 in `docs/tasks/` (start with `00-engineer-brief.md`). If you are implementing
 one, follow its task file; this AGENTS.md describes the code **as it is now**
 and must be updated as tasks land.
