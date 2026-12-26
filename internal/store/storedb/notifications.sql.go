@@ -11,6 +11,39 @@ import (
 	"time"
 )
 
+const alertTimes = `-- name: AlertTimes :many
+SELECT created_at FROM notifications
+WHERE watch_id = $1 AND kind = 'alert' AND created_at >= $2 AND created_at < $3
+ORDER BY created_at
+`
+
+type AlertTimesParams struct {
+	WatchID *int64    `json:"watch_id"`
+	FromTs  time.Time `json:"from_ts"`
+	ToTs    time.Time `json:"to_ts"`
+}
+
+// When alerts were queued for a watch (chart event markers).
+func (q *Queries) AlertTimes(ctx context.Context, arg AlertTimesParams) ([]time.Time, error) {
+	rows, err := q.db.Query(ctx, alertTimes, arg.WatchID, arg.FromTs, arg.ToTs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []time.Time{}
+	for rows.Next() {
+		var created_at time.Time
+		if err := rows.Scan(&created_at); err != nil {
+			return nil, err
+		}
+		items = append(items, created_at)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const alertsPerDay = `-- name: AlertsPerDay :many
 SELECT date_trunc('day', created_at)::timestamptz AS day, count(*)::int AS n
 FROM notifications

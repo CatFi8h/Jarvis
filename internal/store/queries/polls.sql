@@ -51,3 +51,10 @@ SELECT date_trunc('hour', started_at)::timestamptz AS hour, provider,
 FROM poll_runs
 WHERE started_at >= @since
 GROUP BY 1, 2 ORDER BY 1, 2;
+
+-- name: LastPolls :many
+-- Latest successful poll per target (watch list "last checked").
+SELECT target_key, max(started_at)::timestamptz AS last_polled_at
+FROM poll_runs
+WHERE provider = @provider AND target_key = ANY(@target_keys::text[]) AND ok
+GROUP BY target_key;

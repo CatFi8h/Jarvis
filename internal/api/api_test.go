@@ -177,8 +177,9 @@ func TestMeAndMeta(t *testing.T) {
 	}
 	e.mustStatus(401, "GET", "/api/v1/me", 0, nil)
 
+	e.mustStatus(200, "GET", "/api/v1/meta", 0, nil) // public
 	meta := e.mustStatus(200, "GET", "/api/v1/meta", 11, nil)
-	if len(meta["directions"].([]any)) != 2 || meta["app_url"] != "https://app.example" {
+	if len(meta["directions"].([]any)) != 2 || meta["app_url"] != "https://app.example" || meta["bot_username"] != "" {
 		t.Fatalf("meta %v", meta)
 	}
 }
@@ -217,6 +218,9 @@ func TestWatchLifecycleAndAuthz(t *testing.T) {
 	list := e.mustStatus(200, "GET", "/api/v1/watches", 21, nil)
 	if len(list["items"].([]any)) != 1 || list["next_cursor"] != nil {
 		t.Fatalf("list %v", list)
+	}
+	if obj(list["items"].([]any)[0])["last_checked_at"] == nil {
+		t.Fatalf("last_checked_at missing after the first check: %v", list)
 	}
 	e.mustStatus(200, "GET", "/api/v1/watches/"+id, 21, nil)
 
@@ -314,6 +318,9 @@ func TestHistoryAvailabilityNotifications(t *testing.T) {
 	series := h["series"].([]any)
 	if len(series) != 2 || obj(series[0])["class"] != "Economy" || len(obj(series[0])["points"].([]any)) != 2 {
 		t.Fatalf("history %v", h)
+	}
+	if h["last_polled_at"] == nil || len(h["alerts"].([]any)) != 0 {
+		t.Fatalf("history meta %v", h)
 	}
 	if _, out := e.call("GET", fmt.Sprintf("/api/v1/watches/%d/history?from=garbage", id), 41, nil); code(out) != "validation_failed" {
 		t.Fatalf("bad from %v", out)
@@ -460,7 +467,7 @@ func TestMiddleware(t *testing.T) {
 	e.s.limits.now = func() time.Time { return time.Unix(1_800_000_000, 0) } // freeze refill
 	limited := false
 	for i := 0; i < 45; i++ {
-		got, _ := e.call("GET", "/api/v1/meta", 61, nil)
+		got, _ := e.call("GET", "/api/v1/me", 61, nil)
 		if got == 429 {
 			limited = true
 			break

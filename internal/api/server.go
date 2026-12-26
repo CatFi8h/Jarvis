@@ -52,6 +52,7 @@ type Deps struct {
 	Quotas    *auth.Quotas
 	Providers []string      // enabled providers
 	AppURL    func() string // Mini App URL ("" if unknown)
+	BotName   func() string // bot @username without @ ("" until known): Login Widget, t.me links
 	Web       http.Handler  // the SPA, served for every non-/api path (nil = none)
 	Now       func() time.Time
 }
@@ -71,6 +72,9 @@ func New(addr string, d Deps) *Server {
 	if d.AppURL == nil {
 		d.AppURL = func() string { return "" }
 	}
+	if d.BotName == nil {
+		d.BotName = func() string { return "" }
+	}
 	return &Server{addr: addr, d: d, limits: newLimiter()}
 }
 
@@ -87,7 +91,8 @@ func (s *Server) Handler() http.Handler {
 
 	user("GET /api/v1/me", s.getMe)
 	user("PATCH /api/v1/me", s.patchMe)
-	user("GET /api/v1/meta", s.getMeta)
+	// Public: the signed-out landing page needs the bot name; nothing here is private.
+	mux.Handle("GET /api/v1/meta", http.HandlerFunc(s.getMeta))
 	user("GET /api/v1/trains", s.listTrains)
 	user("GET /api/v1/watches", s.listWatches)
 	user("POST /api/v1/watches", s.createWatch)

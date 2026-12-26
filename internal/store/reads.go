@@ -141,3 +141,21 @@ func (r *Reads) Settings(ctx context.Context) ([]SettingRow, error) { return r.q
 func (r *Reads) AuditPage(ctx context.Context, before *int64, limit int) ([]AuditEntry, error) {
 	return r.q.ListAuditPage(ctx, storedb.ListAuditPageParams{BeforeID: before, Lim: int32(limit)})
 }
+
+// LastPolls returns the latest successful poll time per target.
+func (r *Reads) LastPolls(ctx context.Context, provider string, targets []string) (map[string]time.Time, error) {
+	rows, err := r.q.LastPolls(ctx, storedb.LastPollsParams{Provider: provider, TargetKeys: targets})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]time.Time, len(rows))
+	for _, x := range rows {
+		out[x.TargetKey] = x.LastPolledAt
+	}
+	return out, nil
+}
+
+// AlertTimes returns when alerts were queued for a watch.
+func (r *Reads) AlertTimes(ctx context.Context, watchID int64, from, to time.Time) ([]time.Time, error) {
+	return r.q.AlertTimes(ctx, storedb.AlertTimesParams{WatchID: &watchID, FromTs: from, ToTs: to})
+}

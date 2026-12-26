@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect } from "react";
-import { BrowserRouter, Route, Routes, useNavigate } from "react-router";
+import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router";
 import { setUnauthorizedHandler } from "@/api/client";
 import { useMe } from "@/api/queries";
 import { Loading } from "@/components/Feedback";
+import { ToastProvider } from "@/components/ui/toast";
 import i18n, { pickLang } from "@/i18n";
 import { telegramUser } from "@/lib/platform";
 import { AlertsPage } from "@/pages/AlertsPage";
@@ -41,6 +42,7 @@ export function AppRoutes() {
       <Route path="/login" element={<LoginPage />} />
       <Route element={<Layout />}>
         <Route index element={<SearchPage />} />
+        <Route path="explore" element={<Navigate to="/?view=calendar" replace />} />
         <Route path="watches" element={<WatchesPage />} />
         <Route path="watches/:id" element={<WatchDetailPage />} />
         <Route path="alerts" element={<AlertsPage />} />
@@ -62,10 +64,12 @@ export function AppRoutes() {
 export function App({ queryClient = createQueryClient() }: { queryClient?: QueryClient }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <Session />
-        <AppRoutes />
-      </BrowserRouter>
+      <ToastProvider>
+        <BrowserRouter>
+          <Session />
+          <AppRoutes />
+        </BrowserRouter>
+      </ToastProvider>
     </QueryClientProvider>
   );
 }

@@ -68,8 +68,14 @@ web/                     React SPA (see Stack): src/api (typed client, query
                          (Telegram init, theme → CSS vars, back button, haptics,
                          browser theme toggle), src/i18n (+ locales), src/app
                          (routes, layout: bottom tabs / desktop top nav),
-                         src/pages (Search, Watches, watch detail, Alerts,
-                         Settings, Login placeholder, lazy admin shell)
+                         src/components (ui kit: button, card, pill, skeleton,
+                         toast, dialog; Calendar, Sparkline, Chart/EChart lazy
+                         wrapper themed from CSS vars), src/features (search:
+                         TrainCard, Explore heatmap; watches: WatchCard,
+                         HistoryChart), src/pages (Search ?dir&date&view,
+                         Watches, watch detail, Alerts, Settings, Login landing
+                         + Telegram Login Widget, lazy admin shell);
+                         src/test/utils.tsx = mock fetch + render helper
 api/openapi.yaml         OpenAPI 3.1 contract for /api/v1 — JSON-compatible YAML
                          (Go tests load it with encoding/json); redocly lints it
 sqlc.yaml                sqlc config: queries/*.sql → internal/store/storedb
@@ -90,7 +96,9 @@ internal/
                          headers/query), panic recovery, security headers (API
                          not frameable; Mini App is), 64 KB body limit, per-user
                          token buckets (20 req/s burst 40; check 1 per 5 s);
-                         user.go me/meta/trains/watches CRUD/check/history/
+                         user.go me/meta (public; bot_username from getMe)/
+                         trains (+ book_url)/watches CRUD (+ last_checked_at)/
+                         check/history (+ alerts, last_polled_at)/
                          availability/notifications; admin.go stats/users/
                          watches/poll-runs/settings (validated keys)/audit;
                          tests validate every response against openapi.yaml
@@ -123,7 +131,8 @@ internal/
                          watches.warned_not_found; 0003 = nike settings;
                          0004 = watches.last_result_key/args,
                          notifications.next_attempt_at; 0005 = sessions
-                         expiry index, quota.free.min_check_interval)
+                         expiry index, quota.free.min_check_interval;
+                         0006 = poll_runs (provider, target_key, started_at) index)
     queries/             sqlc SQL (users, watches, polls, notifications, app_settings)
     users.go             Users repo: UpsertFromTelegram (lang only on insert),
                          Ensure, ByID, ByTelegramID, SetLang, TouchLastSeen,
@@ -378,8 +387,10 @@ and must be updated as tasks land.
 - Station/train names from gr.com.ge and the watch label ("#12 Tbilisi→Batumi
   …") are not translated; ka/ru catalogs were written by the engineer, not a
   native speaker.
-- SPA pages beyond Search/Watches/Alerts/Settings are placeholders (T09/T10);
-  /login is a placeholder until the Login Widget (T09).
+- The admin SPA pages are a placeholder (T10). The Login Widget needs BotFather
+  `/setdomain` for the serving domain. `GET /api/v1/meta` is public (the
+  signed-out landing needs `bot_username`). Charts/dates use `Intl`; desktop
+  Chrome has no Georgian locale data, so dates fall back to English there.
 - Search ids are global watch ids (renumbered by the import).
 - No tests for the `nike` commands package.
 - Nike is still configured process-wide via env (one product for all chats);

@@ -22,10 +22,20 @@ by and takes over within ~10 s.
 
 ## Telegram Mini App
 
-GR has a button-driven Mini App (no typing): pick a direction → pick
-a date → tap a train from the live list to start watching it. Active watches are
-managed in the same app (check now / stop / book link); seat alerts still arrive
-as chat messages from the watcher loop.
+GR has a button-driven Mini App (no typing), also usable in a normal browser:
+
+- **Search** — direction with swap, a 14-day date strip plus a calendar, train
+  cards (departure → arrival, duration, seats per class, lowest price, "on
+  sale soon" / "watched" badges) with Watch and Book. A **Calendar** view shows
+  a heatmap of known free seats per train and day; tap a cell to open that day.
+- **Watches** — grouped by date: status, last checked, a seat sparkline,
+  check now / pause / mute / stop, and your quota ("3 / 5"). Each watch has a
+  detail page with a free-seats timeline per class and markers for alerts sent.
+- **Alerts** — the messages the bot sent you. **Settings** — language, pause
+  all alerts, periodic summaries, theme (browser), log out, Open in Telegram.
+
+Seat alerts still arrive as chat messages from the watcher loop. Screenshots:
+[`docs/screenshots/t09/`](docs/screenshots/t09/).
 
 Telegram requires the app to be served over **public HTTPS**. Both ways of
 running below start a cloudflared quick tunnel and the bot discovers its random
@@ -132,7 +142,10 @@ cookie plus the `X-CSRF-Token` header. Admin endpoints are under
 
 `web/` is a React + TypeScript app built with Vite and embedded into the Go
 binary. It runs inside Telegram (Mini App: Telegram theme, back button) and in
-a normal browser (own light/dark toggle).
+a normal browser (own light/dark toggle). In a browser, `/login` signs in
+with the Telegram Login Widget — it only works on the domain registered for the
+bot with BotFather `/setdomain` (the quick-tunnel URL changes, so use a fixed
+`WEBAPP_URL` for web login).
 
 ```sh
 make web        # build into internal/webui/dist (Docker does this itself)

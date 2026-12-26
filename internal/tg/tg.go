@@ -184,6 +184,15 @@ func (t *Telegram) SetMyCommands(ctx context.Context, cmds []Command, lang strin
 	return t.call(ctx, "setMyCommands", body, nil)
 }
 
+// GetMe returns the bot's own @username (without the @).
+func (t *Telegram) GetMe(ctx context.Context) (string, error) {
+	var me struct {
+		Username string `json:"username"`
+	}
+	err := t.call(ctx, "getMe", map[string]any{}, &me)
+	return me.Username, err
+}
+
 // SetMenuButton makes the bot's default menu button (next to the message input)
 // open the Mini App at webURL in every private chat.
 func (t *Telegram) SetMenuButton(btnText, webURL string) error {
