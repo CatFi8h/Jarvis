@@ -1,7 +1,7 @@
 // The ECharts renderer (loaded lazily by Chart). Only the chart types and
 // components we use are registered, which keeps the chunk small.
 import { useEffect, useRef, useState } from "react";
-import { HeatmapChart, LineChart } from "echarts/charts";
+import { BarChart, HeatmapChart, LineChart } from "echarts/charts";
 import {
   DataZoomComponent,
   GridComponent,
@@ -16,6 +16,7 @@ import { chartColors, type ChartColors } from "./chartTheme";
 
 echarts.use([
   LineChart,
+  BarChart,
   HeatmapChart,
   GridComponent,
   TooltipComponent,

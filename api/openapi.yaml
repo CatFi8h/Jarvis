@@ -978,6 +978,15 @@
             }
           },
           {
+            "name": "date",
+            "in": "query",
+            "description": "Watch date (YYYY-MM-DD).",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
             "$ref": "#/components/parameters/Limit"
           },
           {
@@ -1024,6 +1033,14 @@
           {
             "name": "provider",
             "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "description": "Exact target key.",
             "schema": {
               "type": "string"
             }
@@ -1162,6 +1179,22 @@
         "summary": "Audit log",
         "parameters": [
           {
+            "name": "actor",
+            "in": "query",
+            "description": "Actor user id.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "description": "Action prefix, e.g. \"user.\".",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "$ref": "#/components/parameters/Limit"
           },
           {
@@ -1186,6 +1219,307 @@
             "$ref": "#/components/responses/Error"
           },
           "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/admin/users/{id}/notifications": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "adminUserNotifications",
+        "summary": "A user's notifications (rendered in the admin's language)",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of notifications.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/admin/watches/cancel": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "adminCancelWatches",
+        "summary": "Cancel many watches (audited)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "ids"
+                ],
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "minItems": 1,
+                    "maxItems": 500
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ids that were active or paused and are now cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "cancelled"
+                  ],
+                  "properties": {
+                    "cancelled": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/admin/poll-errors": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "adminPollErrors",
+        "summary": "Top poll failure messages",
+        "parameters": [
+          {
+            "name": "hours",
+            "in": "query",
+            "description": "Window, 1–720 (default 24).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 720
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 10 groups, most frequent first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "hours",
+                    "items"
+                  ],
+                  "properties": {
+                    "hours": {
+                      "type": "integer"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "provider",
+                          "error",
+                          "count",
+                          "last_at"
+                        ],
+                        "properties": {
+                          "provider": {
+                            "type": "string"
+                          },
+                          "error": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "integer"
+                          },
+                          "last_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/admin/broadcast": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "adminBroadcast",
+        "summary": "Send a system message to all users (or one language) via the outbox",
+        "description": "dry_run only counts recipients (preview). Banned users and users who blocked the bot are skipped. Audited.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "text"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  },
+                  "lang": {
+                    "type": "string",
+                    "enum": [
+                      "",
+                      "en",
+                      "ru",
+                      "ka"
+                    ]
+                  },
+                  "dry_run": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recipient count; queued=false for a dry run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "recipients",
+                    "queued"
+                  ],
+                  "properties": {
+                    "recipients": {
+                      "type": "integer"
+                    },
+                    "queued": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
             "$ref": "#/components/responses/Error"
           },
           "429": {
@@ -2022,7 +2356,11 @@
           "name",
           "breaker",
           "polls",
-          "failures"
+          "failures",
+          "last_ok",
+          "polls_1h",
+          "failed_1h",
+          "error_rate_1h"
         ],
         "properties": {
           "name": {
@@ -2055,6 +2393,22 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "last_ok": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "polls_1h": {
+            "type": "integer"
+          },
+          "failed_1h": {
+            "type": "integer"
+          },
+          "error_rate_1h": {
+            "type": "number"
           }
         }
       },
@@ -2065,7 +2419,9 @@
           "active_watches",
           "alerts_per_day",
           "polls_per_hour",
-          "providers"
+          "providers",
+          "kpis",
+          "top_targets"
         ],
         "properties": {
           "users": {
@@ -2155,6 +2511,65 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ProviderState"
+            }
+          },
+          "kpis": {
+            "type": "object",
+            "required": [
+              "users",
+              "new_7d",
+              "dau",
+              "active_watches",
+              "alerts_today"
+            ],
+            "description": "Dashboard KPIs with the week-earlier value. dau = active users on the last complete Tbilisi day.",
+            "properties": {
+              "users": {
+                "$ref": "#/components/schemas/KPI"
+              },
+              "new_7d": {
+                "$ref": "#/components/schemas/KPI"
+              },
+              "dau": {
+                "$ref": "#/components/schemas/KPI"
+              },
+              "active_watches": {
+                "$ref": "#/components/schemas/KPI"
+              },
+              "alerts_today": {
+                "$ref": "#/components/schemas/KPI"
+              }
+            }
+          },
+          "top_targets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "provider",
+                "target_key",
+                "label",
+                "date",
+                "count"
+              ],
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "target_key": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string",
+                  "description": "YYYY-MM-DD, or empty when the provider has no dates."
+                },
+                "count": {
+                  "type": "integer"
+                }
+              }
             }
           }
         }
@@ -2347,17 +2762,69 @@
         "type": "object",
         "required": [
           "key",
+          "type",
+          "default",
+          "min",
+          "max",
+          "zero_off",
           "value",
-          "updated_at"
+          "updated_at",
+          "updated_by"
         ],
         "properties": {
           "key": {
             "type": "string"
           },
-          "value": {},
-          "updated_at": {
+          "type": {
             "type": "string",
+            "enum": [
+              "duration",
+              "number",
+              "integer"
+            ]
+          },
+          "default": {
+            "description": "Value used when the setting is not set."
+          },
+          "min": {},
+          "max": {},
+          "zero_off": {
+            "type": "boolean",
+            "description": "A duration of \"0s\" turns the feature off."
+          },
+          "value": {
+            "description": "Current value; null = not set (default applies)."
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "date-time"
+          },
+          "updated_by": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "user_id",
+              "name"
+            ],
+            "properties": {
+              "user_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           }
         }
       },
@@ -2407,6 +2874,13 @@
           "at": {
             "type": "string",
             "format": "date-time"
+          },
+          "actor_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Actor's username or first name."
           }
         }
       },
@@ -2428,6 +2902,25 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "KPI": {
+        "type": "object",
+        "required": [
+          "value",
+          "prev"
+        ],
+        "properties": {
+          "value": {
+            "type": "integer"
+          },
+          "prev": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Value a week earlier; null = no history."
           }
         }
       }

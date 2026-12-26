@@ -11,21 +11,50 @@ import (
 	"time"
 )
 
+const adminCancelWatches = `-- name: AdminCancelWatches :many
+UPDATE watches SET status = 'cancelled'
+WHERE id = ANY($1::bigint[]) AND status IN ('active', 'paused')
+RETURNING id
+`
+
+// Bulk cancel; only active/paused rows change. Returns the cancelled ids.
+func (q *Queries) AdminCancelWatches(ctx context.Context, ids []int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, adminCancelWatches, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const adminListWatches = `-- name: AdminListWatches :many
 SELECT w.id, w.user_id, w.provider, w.params, w.target_key, w.status, w.muted, w.heartbeat_off, w.last_alert_at, w.last_result, w.available, w.expires_on, w.created_at, w.warned_not_found, w.last_result_key, w.last_result_args, u.telegram_id
 FROM watches w JOIN users u ON u.id = w.user_id
 WHERE ($1::text IS NULL OR w.status = $1)
   AND ($2::text IS NULL OR w.provider = $2)
   AND ($3::bigint IS NULL OR w.user_id = $3)
-  AND ($4::bigint IS NULL OR w.id < $4)
+  AND ($4::text IS NULL OR w.params->>'date' = $4)
+  AND ($5::bigint IS NULL OR w.id < $5)
 ORDER BY w.id DESC
-LIMIT $5
+LIMIT $6
 `
 
 type AdminListWatchesParams struct {
 	Status   *string `json:"status"`
 	Provider *string `json:"provider"`
 	UserID   *int64  `json:"user_id"`
+	Date     *string `json:"date"`
 	BeforeID *int64  `json:"before_id"`
 	Lim      int32   `json:"lim"`
 }
@@ -40,6 +69,7 @@ func (q *Queries) AdminListWatches(ctx context.Context, arg AdminListWatchesPara
 		arg.Status,
 		arg.Provider,
 		arg.UserID,
+		arg.Date,
 		arg.BeforeID,
 		arg.Lim,
 	)
@@ -816,6 +846,41 @@ type SetWatchWarnedParams struct {
 func (q *Queries) SetWatchWarned(ctx context.Context, arg SetWatchWarnedParams) error {
 	_, err := q.db.Exec(ctx, setWatchWarned, arg.Warned, arg.ID)
 	return err
+}
+
+const topActiveTargets = `-- name: TopActiveTargets :many
+SELECT provider, target_key, count(*)::int AS n
+FROM watches WHERE status = 'active'
+GROUP BY provider, target_key
+ORDER BY n DESC, target_key
+LIMIT 10
+`
+
+type TopActiveTargetsRow struct {
+	Provider  string `json:"provider"`
+	TargetKey string `json:"target_key"`
+	N         int32  `json:"n"`
+}
+
+// Active watches per (provider, target): the dashboard's top routes/dates.
+func (q *Queries) TopActiveTargets(ctx context.Context) ([]TopActiveTargetsRow, error) {
+	rows, err := q.db.Query(ctx, topActiveTargets)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TopActiveTargetsRow{}
+	for rows.Next() {
+		var i TopActiveTargetsRow
+		if err := rows.Scan(&i.Provider, &i.TargetKey, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updateWatchResult = `-- name: UpdateWatchResult :exec

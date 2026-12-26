@@ -7,7 +7,7 @@ SQLC  ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 REDOCLY ?= npx --yes @redocly/cli@2.99.0
 PNPM    ?= npx --yes pnpm@12.30.1
 
-.PHONY: build test vet lint run docker sqlc sqlc-check db-up migrate-status openapi-lint web web-check web-dev
+.PHONY: build test vet lint run docker sqlc sqlc-check db-up seed-dev migrate-status openapi-lint web web-check web-dev
 
 build:
 	go build -o $(BIN) ./cmd/jarvis
@@ -39,6 +39,11 @@ sqlc-check: sqlc
 # Start only Postgres from docker-compose.yml (for run.sh / go run / DB tests).
 db-up:
 	docker compose up -d --wait postgres
+
+# Wipe + fill the local jarvis_dev database (next to DATABASE_URL's) with 10k
+# fake users, watches, poll runs and alerts, then time the admin queries.
+seed-dev:
+	go run ./cmd/jarvis seed-dev $(SEED_ARGS)
 
 migrate-status:
 	go run ./cmd/jarvis migrate status

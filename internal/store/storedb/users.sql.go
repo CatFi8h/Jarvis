@@ -7,8 +7,71 @@ package storedb
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
+
+const adminKPIs = `-- name: AdminKPIs :one
+SELECT
+  (SELECT count(*) FROM users u1)::int AS users_total,
+  (SELECT count(*) FROM users u2 WHERE u2.created_at < now() - interval '7 days')::int AS users_total_prev,
+  (SELECT count(*) FROM users u3 WHERE u3.created_at >= now() - interval '7 days')::int AS new_7d,
+  (SELECT count(*) FROM users u4 WHERE u4.created_at >= now() - interval '14 days'
+                                   AND u4.created_at <  now() - interval '7 days')::int AS new_7d_prev,
+  (SELECT count(*) FROM user_activity_days d1 WHERE d1.day = $1::date)::int AS dau,
+  (SELECT count(*) FROM user_activity_days d2 WHERE d2.day = $2::date)::int AS dau_prev,
+  (SELECT count(*) FROM watches w1 WHERE w1.status = 'active')::int AS active_watches,
+  (SELECT count(*) FROM notifications n1 WHERE n1.kind = 'alert' AND n1.created_at >= $3::timestamptz)::int AS alerts_today,
+  (SELECT count(*) FROM notifications n2 WHERE n2.kind = 'alert'
+     AND n2.created_at >= $4::timestamptz
+     AND n2.created_at <  $5::timestamptz)::int AS alerts_today_prev
+`
+
+type AdminKPIsParams struct {
+	Day        time.Time `json:"day"`
+	DayPrev    time.Time `json:"day_prev"`
+	TodayStart time.Time `json:"today_start"`
+	PrevStart  time.Time `json:"prev_start"`
+	PrevEnd    time.Time `json:"prev_end"`
+}
+
+type AdminKPIsRow struct {
+	UsersTotal      int32 `json:"users_total"`
+	UsersTotalPrev  int32 `json:"users_total_prev"`
+	New7d           int32 `json:"new_7d"`
+	New7dPrev       int32 `json:"new_7d_prev"`
+	Dau             int32 `json:"dau"`
+	DauPrev         int32 `json:"dau_prev"`
+	ActiveWatches   int32 `json:"active_watches"`
+	AlertsToday     int32 `json:"alerts_today"`
+	AlertsTodayPrev int32 `json:"alerts_today_prev"`
+}
+
+// Dashboard KPIs with the value a week earlier. Days are Asia/Tbilisi dates;
+// DAU is the last complete day vs the same weekday a week before; alerts today
+// vs the same span a week ago. The caller passes the Tbilisi day bounds.
+func (q *Queries) AdminKPIs(ctx context.Context, arg AdminKPIsParams) (AdminKPIsRow, error) {
+	row := q.db.QueryRow(ctx, adminKPIs,
+		arg.Day,
+		arg.DayPrev,
+		arg.TodayStart,
+		arg.PrevStart,
+		arg.PrevEnd,
+	)
+	var i AdminKPIsRow
+	err := row.Scan(
+		&i.UsersTotal,
+		&i.UsersTotalPrev,
+		&i.New7d,
+		&i.New7dPrev,
+		&i.Dau,
+		&i.DauPrev,
+		&i.ActiveWatches,
+		&i.AlertsToday,
+		&i.AlertsTodayPrev,
+	)
+	return i, err
+}
 
 const adminListUsers = `-- name: AdminListUsers :many
 SELECT u.id, u.telegram_id, u.username, u.first_name, u.lang, u.role, u.plan, u.banned_at, u.blocked_bot_at, u.created_at, u.last_seen_at, u.gr_subscribed, u.gr_muted, u.gr_heartbeat_off, (SELECT count(*) FROM watches w WHERE w.user_id = u.id AND w.status = 'active')::int AS active_watches
@@ -88,6 +151,19 @@ UPDATE users SET banned_at = now() WHERE id = $1
 func (q *Queries) BanUser(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, banUser, id)
 	return err
+}
+
+const broadcastRecipients = `-- name: BroadcastRecipients :one
+SELECT count(*)::int FROM users
+WHERE banned_at IS NULL AND blocked_bot_at IS NULL AND ($1::text = '' OR lang = $1)
+`
+
+// Users a broadcast would reach: not banned, not blocked the bot, lang filter (” = all).
+func (q *Queries) BroadcastRecipients(ctx context.Context, lang string) (int32, error) {
+	row := q.db.QueryRow(ctx, broadcastRecipients, lang)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const clearBlockedBot = `-- name: ClearBlockedBot :exec
@@ -224,6 +300,25 @@ func (q *Queries) ImportUser(ctx context.Context, arg ImportUserParams) (User, e
 	return i, err
 }
 
+const insertBroadcast = `-- name: InsertBroadcast :execrows
+INSERT INTO notifications (user_id, kind, payload)
+SELECT id, 'system', $1 FROM users
+WHERE banned_at IS NULL AND blocked_bot_at IS NULL AND ($2::text = '' OR lang = $2)
+`
+
+type InsertBroadcastParams struct {
+	Payload json.RawMessage `json:"payload"`
+	Lang    string          `json:"lang"`
+}
+
+func (q *Queries) InsertBroadcast(ctx context.Context, arg InsertBroadcastParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertBroadcast, arg.Payload, arg.Lang)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const listGRTargets = `-- name: ListGRTargets :many
 SELECT telegram_id FROM users
 WHERE gr_subscribed
@@ -251,6 +346,21 @@ func (q *Queries) ListGRTargets(ctx context.Context, wantAlert bool) ([]int64, e
 		return nil, err
 	}
 	return items, nil
+}
+
+const markActiveDay = `-- name: MarkActiveDay :exec
+INSERT INTO user_activity_days (day, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+`
+
+type MarkActiveDayParams struct {
+	Day    time.Time `json:"day"`
+	UserID int64     `json:"user_id"`
+}
+
+// Record that a user was active on a day (Asia/Tbilisi date), for DAU.
+func (q *Queries) MarkActiveDay(ctx context.Context, arg MarkActiveDayParams) error {
+	_, err := q.db.Exec(ctx, markActiveDay, arg.Day, arg.UserID)
+	return err
 }
 
 const markBlockedBot = `-- name: MarkBlockedBot :exec

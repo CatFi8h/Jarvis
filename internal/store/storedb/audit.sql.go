@@ -8,7 +8,73 @@ package storedb
 import (
 	"context"
 	"encoding/json"
+	"time"
 )
+
+const adminAuditPage = `-- name: AdminAuditPage :many
+SELECT a.id, a.actor_user_id, a.action, a.entity, a.data, a.at, u.telegram_id AS actor_telegram_id, u.username AS actor_username, u.first_name AS actor_first_name
+FROM audit_log a LEFT JOIN users u ON u.id = a.actor_user_id
+WHERE ($1::bigint IS NULL OR a.actor_user_id = $1)
+  AND ($2::text = '' OR a.action LIKE $2 || '%')
+  AND ($3::bigint IS NULL OR a.id < $3)
+ORDER BY a.id DESC
+LIMIT $4
+`
+
+type AdminAuditPageParams struct {
+	Actor    *int64 `json:"actor"`
+	Action   string `json:"action"`
+	BeforeID *int64 `json:"before_id"`
+	Lim      int32  `json:"lim"`
+}
+
+type AdminAuditPageRow struct {
+	ID              int64           `json:"id"`
+	ActorUserID     *int64          `json:"actor_user_id"`
+	Action          string          `json:"action"`
+	Entity          string          `json:"entity"`
+	Data            json.RawMessage `json:"data"`
+	At              time.Time       `json:"at"`
+	ActorTelegramID *int64          `json:"actor_telegram_id"`
+	ActorUsername   *string         `json:"actor_username"`
+	ActorFirstName  *string         `json:"actor_first_name"`
+}
+
+// Audit entries with the actor's name; filter by actor and action prefix.
+func (q *Queries) AdminAuditPage(ctx context.Context, arg AdminAuditPageParams) ([]AdminAuditPageRow, error) {
+	rows, err := q.db.Query(ctx, adminAuditPage,
+		arg.Actor,
+		arg.Action,
+		arg.BeforeID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AdminAuditPageRow{}
+	for rows.Next() {
+		var i AdminAuditPageRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ActorUserID,
+			&i.Action,
+			&i.Entity,
+			&i.Data,
+			&i.At,
+			&i.ActorTelegramID,
+			&i.ActorUsername,
+			&i.ActorFirstName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const insertAudit = `-- name: InsertAudit :exec
 INSERT INTO audit_log (actor_user_id, action, entity, data)
@@ -91,6 +157,48 @@ func (q *Queries) ListAuditPage(ctx context.Context, arg ListAuditPageParams) ([
 			&i.Entity,
 			&i.Data,
 			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const settingsLastChanges = `-- name: SettingsLastChanges :many
+SELECT DISTINCT ON (a.entity) a.entity, a.at, a.actor_user_id, u.username AS actor_username, u.first_name AS actor_first_name
+FROM audit_log a LEFT JOIN users u ON u.id = a.actor_user_id
+WHERE a.action = 'settings.update'
+ORDER BY a.entity, a.id DESC
+`
+
+type SettingsLastChangesRow struct {
+	Entity         string    `json:"entity"`
+	At             time.Time `json:"at"`
+	ActorUserID    *int64    `json:"actor_user_id"`
+	ActorUsername  *string   `json:"actor_username"`
+	ActorFirstName *string   `json:"actor_first_name"`
+}
+
+// Who changed each setting last (entity = 'setting:<key>').
+func (q *Queries) SettingsLastChanges(ctx context.Context) ([]SettingsLastChangesRow, error) {
+	rows, err := q.db.Query(ctx, settingsLastChanges)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SettingsLastChangesRow{}
+	for rows.Next() {
+		var i SettingsLastChangesRow
+		if err := rows.Scan(
+			&i.Entity,
+			&i.At,
+			&i.ActorUserID,
+			&i.ActorUsername,
+			&i.ActorFirstName,
 		); err != nil {
 			return nil, err
 		}

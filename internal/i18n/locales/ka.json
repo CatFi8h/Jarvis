@@ -128,5 +128,6 @@
   "nike.alert": "🔥 <b>ისევ მარაგშია — {style}</b>\n{sizes}\nhttps://www.nike.com/t/-/{style}",
   "nike.warning": "⚠️ Nike, თვალთვალი #{id}: {detail}",
   "nike.expired": "🗓 Nike, თვალთვალი #{id} ვადაგასულია.",
-  "quota_exceeded": "⚠️ თქვენი გეგმა იძლევა {max} აქტიურ თვალთვალს. გააუქმეთ ერთი (/gr_list, /gr_cancel), რომ ახალი დაამატოთ."
+  "quota_exceeded": "⚠️ თქვენი გეგმა იძლევა {max} აქტიურ თვალთვალს. გააუქმეთ ერთი (/gr_list, /gr_cancel), რომ ახალი დაამატოთ.",
+  "broadcast": "📢 {text}"
 }

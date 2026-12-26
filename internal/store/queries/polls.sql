@@ -37,6 +37,7 @@ ORDER BY target_key, train_no, seat_class, observed_at DESC, id DESC;
 SELECT * FROM poll_runs
 WHERE (sqlc.narg(provider)::text IS NULL OR provider = sqlc.narg(provider))
   AND (sqlc.narg(ok)::boolean IS NULL OR ok = sqlc.narg(ok))
+  AND (sqlc.narg(target_key)::text IS NULL OR target_key = sqlc.narg(target_key))
   AND (sqlc.narg(before_id)::bigint IS NULL OR id < sqlc.narg(before_id))
 ORDER BY id DESC
 LIMIT @lim;
@@ -58,3 +59,24 @@ SELECT target_key, max(started_at)::timestamptz AS last_polled_at
 FROM poll_runs
 WHERE provider = @provider AND target_key = ANY(@target_keys::text[]) AND ok
 GROUP BY target_key;
+
+-- name: PollErrorGroups :many
+-- Most frequent failure messages in the window (first 200 chars group them).
+SELECT provider, left(coalesce(error, ''), 200)::text AS error, count(*)::int AS n,
+       max(started_at)::timestamptz AS last_at
+FROM poll_runs
+WHERE NOT ok AND started_at >= @since
+GROUP BY 1, 2
+ORDER BY n DESC, last_at DESC
+LIMIT 10;
+
+-- name: ProviderPollHealth :many
+-- Per provider: last successful poll (within the lookback) and the recent error rate.
+SELECT provider,
+       max(started_at) FILTER (WHERE ok)::timestamptz AS last_ok,
+       (count(*) FILTER (WHERE started_at >= @since))::int AS total,
+       (count(*) FILTER (WHERE NOT ok AND started_at >= @since))::int AS failed
+FROM poll_runs
+WHERE started_at >= @lookback
+GROUP BY provider
+ORDER BY provider;

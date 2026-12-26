@@ -60,8 +60,12 @@ cmd/jarvis/main.go       entrypoint: load .env, then subcommand
                              Log only, no token needed)
                            import-json [--subscribers F] [--searches F] [--dry-run]:
                              migrate up, then internal/importjson.Run
+                           seed-dev [--users N] [--db NAME]: internal/devseed —
+                             local server only, wipes + fills NAME (default
+                             jarvis_dev, must end in _dev), times admin queries
+                             (fails over 100 ms)
 Makefile                 build (bin/jarvis) | test | vet | lint | run | docker |
-                         sqlc | sqlc-check | db-up | migrate-status | openapi-lint
+                         sqlc | sqlc-check | db-up | seed-dev | migrate-status | openapi-lint
                          | web | web-check | web-dev
 web/                     React SPA (see Stack): src/api (typed client, query
                          hooks, schema.d.ts = pnpm gen:api), src/lib/platform.ts
@@ -74,7 +78,14 @@ web/                     React SPA (see Stack): src/api (typed client, query
                          TrainCard, Explore heatmap; watches: WatchCard,
                          HistoryChart), src/pages (Search ?dir&date&view,
                          Watches, watch detail, Alerts, Settings, Login landing
-                         + Telegram Login Widget, lazy admin shell);
+                         + Telegram Login Widget, lazy admin chunk
+                         pages/admin: Dashboard (KPI tiles w/w, provider
+                         cards, breaker banner, 3 charts), Users (search,
+                         drawer, ban/role behind confirm), Watches (filters,
+                         bulk cancel), Poll runs (+ top errors), Settings
+                         (typed form from /admin/settings defs), Audit,
+                         Broadcast (preview → confirm); api.ts infinite
+                         queries over keyset pages, ui.tsx table/drawer);
                          src/test/utils.tsx = mock fetch + render helper
 api/openapi.yaml         OpenAPI 3.1 contract for /api/v1 — JSON-compatible YAML
                          (Go tests load it with encoding/json); redocly lints it
@@ -99,8 +110,14 @@ internal/
                          user.go me/meta (public; bot_username from getMe)/
                          trains (+ book_url)/watches CRUD (+ last_checked_at)/
                          check/history (+ alerts, last_polled_at)/
-                         availability/notifications; admin.go stats/users/
-                         watches/poll-runs/settings (validated keys)/audit;
+                         availability/notifications; admin.go stats (kpis
+                         with week-earlier values, provider health from
+                         poll_runs + scheduler, top targets)/users (+ their
+                         notifications)/watches (status, provider, date,
+                         user filters; bulk cancel)/poll-runs (+ target
+                         filter)/poll-errors/settings (settingDefs: type,
+                         default, bounds, last changed by)/audit (actor,
+                         action prefix)/broadcast (kind system via outbox);
                          tests validate every response against openapi.yaml
                          (schema_test.go)
   auth/                  telegram.go VerifyInitData / VerifyLoginWidget (moved
@@ -132,7 +149,9 @@ internal/
                          0004 = watches.last_result_key/args,
                          notifications.next_attempt_at; 0005 = sessions
                          expiry index, quota.free.min_check_interval;
-                         0006 = poll_runs (provider, target_key, started_at) index)
+                         0006 = poll_runs (provider, target_key, started_at) index;
+                         0007 = user_activity_days (DAU history) + admin
+                         filter indexes)
     queries/             sqlc SQL (users, watches, polls, notifications, app_settings)
     users.go             Users repo: UpsertFromTelegram (lang only on insert),
                          Ensure, ByID, ByTelegramID, SetLang, TouchLastSeen,
@@ -217,6 +236,8 @@ internal/
                          SetMenuButton, APIError{Code, RetryAfter}, Escape;
                          Listen → Update{Message | Callback{ID, From, ChatID,
                          MessageID, Data}}; APIBase for fake servers in tests
+  devseed/               `make seed-dev`: fake users/watches/poll runs/alerts in a
+                         local *_dev database + admin query timings
   importjson/            one-time import of subscribers.json + gr_searches.json
                          (one tx, idempotent, dry-run = rollback)
   nike/nike.go           /nike_* commands (App) over the scheduler
@@ -384,10 +405,15 @@ and must be updated as tasks land.
 
 ## Known gaps / current state (as of 2026-12-25)
 
+- Admin: provider breaker state comes from the scheduler, which only runs on
+  the leader; a follower serving the API shows breakers "closed" (the
+  poll_runs-based last OK / error rate are right everywhere). Active watches
+  have no week-earlier value (no history of watch states). DAU counts from
+  T10 on (user_activity_days is filled on every upsert / touch).
 - Station/train names from gr.com.ge and the watch label ("#12 Tbilisi→Batumi
   …") are not translated; ka/ru catalogs were written by the engineer, not a
   native speaker.
-- The admin SPA pages are a placeholder (T10). The Login Widget needs BotFather
+- The Login Widget needs BotFather
   `/setdomain` for the serving domain. `GET /api/v1/meta` is public (the
   signed-out landing needs `bot_username`). Charts/dates use `Intl`; desktop
   Chrome has no Georgian locale data, so dates fall back to English there.

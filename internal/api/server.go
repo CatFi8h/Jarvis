@@ -112,6 +112,10 @@ func (s *Server) Handler() http.Handler {
 	admin("GET /api/v1/admin/settings", s.adminGetSettings)
 	admin("PUT /api/v1/admin/settings", s.adminPutSettings)
 	admin("GET /api/v1/admin/audit", s.adminAudit)
+	admin("GET /api/v1/admin/users/{id}/notifications", s.adminUserNotifications)
+	admin("POST /api/v1/admin/watches/cancel", s.adminCancelWatches)
+	admin("GET /api/v1/admin/poll-errors", s.adminPollErrors)
+	admin("POST /api/v1/admin/broadcast", s.adminBroadcast)
 	mux.Handle("/api/", s.d.Auth.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "no such endpoint")
 	})))

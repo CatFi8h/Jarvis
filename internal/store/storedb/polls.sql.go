@@ -16,22 +16,25 @@ const adminListPollRuns = `-- name: AdminListPollRuns :many
 SELECT id, provider, target_key, started_at, duration_ms, http_status, ok, error FROM poll_runs
 WHERE ($1::text IS NULL OR provider = $1)
   AND ($2::boolean IS NULL OR ok = $2)
-  AND ($3::bigint IS NULL OR id < $3)
+  AND ($3::text IS NULL OR target_key = $3)
+  AND ($4::bigint IS NULL OR id < $4)
 ORDER BY id DESC
-LIMIT $4
+LIMIT $5
 `
 
 type AdminListPollRunsParams struct {
-	Provider *string     `json:"provider"`
-	Ok       pgtype.Bool `json:"ok"`
-	BeforeID *int64      `json:"before_id"`
-	Lim      int32       `json:"lim"`
+	Provider  *string     `json:"provider"`
+	Ok        pgtype.Bool `json:"ok"`
+	TargetKey *string     `json:"target_key"`
+	BeforeID  *int64      `json:"before_id"`
+	Lim       int32       `json:"lim"`
 }
 
 func (q *Queries) AdminListPollRuns(ctx context.Context, arg AdminListPollRunsParams) ([]PollRun, error) {
 	rows, err := q.db.Query(ctx, adminListPollRuns,
 		arg.Provider,
 		arg.Ok,
+		arg.TargetKey,
 		arg.BeforeID,
 		arg.Lim,
 	)
@@ -262,6 +265,49 @@ func (q *Queries) LatestSeatsForTargets(ctx context.Context, arg LatestSeatsForT
 	return items, nil
 }
 
+const pollErrorGroups = `-- name: PollErrorGroups :many
+SELECT provider, left(coalesce(error, ''), 200)::text AS error, count(*)::int AS n,
+       max(started_at)::timestamptz AS last_at
+FROM poll_runs
+WHERE NOT ok AND started_at >= $1
+GROUP BY 1, 2
+ORDER BY n DESC, last_at DESC
+LIMIT 10
+`
+
+type PollErrorGroupsRow struct {
+	Provider string    `json:"provider"`
+	Error    string    `json:"error"`
+	N        int32     `json:"n"`
+	LastAt   time.Time `json:"last_at"`
+}
+
+// Most frequent failure messages in the window (first 200 chars group them).
+func (q *Queries) PollErrorGroups(ctx context.Context, since time.Time) ([]PollErrorGroupsRow, error) {
+	rows, err := q.db.Query(ctx, pollErrorGroups, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PollErrorGroupsRow{}
+	for rows.Next() {
+		var i PollErrorGroupsRow
+		if err := rows.Scan(
+			&i.Provider,
+			&i.Error,
+			&i.N,
+			&i.LastAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pollStatsPerHour = `-- name: PollStatsPerHour :many
 SELECT date_trunc('hour', started_at)::timestamptz AS hour, provider,
        count(*)::int AS total,
@@ -299,6 +345,55 @@ func (q *Queries) PollStatsPerHour(ctx context.Context, since time.Time) ([]Poll
 			&i.Ok,
 			&i.P50Ms,
 			&i.P95Ms,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const providerPollHealth = `-- name: ProviderPollHealth :many
+SELECT provider,
+       max(started_at) FILTER (WHERE ok)::timestamptz AS last_ok,
+       (count(*) FILTER (WHERE started_at >= $1))::int AS total,
+       (count(*) FILTER (WHERE NOT ok AND started_at >= $1))::int AS failed
+FROM poll_runs
+WHERE started_at >= $2
+GROUP BY provider
+ORDER BY provider
+`
+
+type ProviderPollHealthParams struct {
+	Since    time.Time `json:"since"`
+	Lookback time.Time `json:"lookback"`
+}
+
+type ProviderPollHealthRow struct {
+	Provider string    `json:"provider"`
+	LastOk   time.Time `json:"last_ok"`
+	Total    int32     `json:"total"`
+	Failed   int32     `json:"failed"`
+}
+
+// Per provider: last successful poll (within the lookback) and the recent error rate.
+func (q *Queries) ProviderPollHealth(ctx context.Context, arg ProviderPollHealthParams) ([]ProviderPollHealthRow, error) {
+	rows, err := q.db.Query(ctx, providerPollHealth, arg.Since, arg.Lookback)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProviderPollHealthRow{}
+	for rows.Next() {
+		var i ProviderPollHealthRow
+		if err := rows.Scan(
+			&i.Provider,
+			&i.LastOk,
+			&i.Total,
+			&i.Failed,
 		); err != nil {
 			return nil, err
 		}

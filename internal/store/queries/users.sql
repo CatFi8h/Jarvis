@@ -87,3 +87,35 @@ SELECT count(*)::int AS total,
        (count(*) FILTER (WHERE created_at >= now() - interval '7 days'))::int AS new_7d,
        (count(*) FILTER (WHERE last_seen_at >= now() - interval '1 day'))::int AS dau
 FROM users;
+
+-- name: MarkActiveDay :exec
+-- Record that a user was active on a day (Asia/Tbilisi date), for DAU.
+INSERT INTO user_activity_days (day, user_id) VALUES (@day, @user_id) ON CONFLICT DO NOTHING;
+
+-- name: AdminKPIs :one
+-- Dashboard KPIs with the value a week earlier. Days are Asia/Tbilisi dates;
+-- DAU is the last complete day vs the same weekday a week before; alerts today
+-- vs the same span a week ago. The caller passes the Tbilisi day bounds.
+SELECT
+  (SELECT count(*) FROM users u1)::int AS users_total,
+  (SELECT count(*) FROM users u2 WHERE u2.created_at < now() - interval '7 days')::int AS users_total_prev,
+  (SELECT count(*) FROM users u3 WHERE u3.created_at >= now() - interval '7 days')::int AS new_7d,
+  (SELECT count(*) FROM users u4 WHERE u4.created_at >= now() - interval '14 days'
+                                   AND u4.created_at <  now() - interval '7 days')::int AS new_7d_prev,
+  (SELECT count(*) FROM user_activity_days d1 WHERE d1.day = @day::date)::int AS dau,
+  (SELECT count(*) FROM user_activity_days d2 WHERE d2.day = @day_prev::date)::int AS dau_prev,
+  (SELECT count(*) FROM watches w1 WHERE w1.status = 'active')::int AS active_watches,
+  (SELECT count(*) FROM notifications n1 WHERE n1.kind = 'alert' AND n1.created_at >= @today_start::timestamptz)::int AS alerts_today,
+  (SELECT count(*) FROM notifications n2 WHERE n2.kind = 'alert'
+     AND n2.created_at >= @prev_start::timestamptz
+     AND n2.created_at <  @prev_end::timestamptz)::int AS alerts_today_prev;
+
+-- name: BroadcastRecipients :one
+-- Users a broadcast would reach: not banned, not blocked the bot, lang filter ('' = all).
+SELECT count(*)::int FROM users
+WHERE banned_at IS NULL AND blocked_bot_at IS NULL AND (@lang::text = '' OR lang = @lang);
+
+-- name: InsertBroadcast :execrows
+INSERT INTO notifications (user_id, kind, payload)
+SELECT id, 'system', @payload FROM users
+WHERE banned_at IS NULL AND blocked_bot_at IS NULL AND (@lang::text = '' OR lang = @lang);

@@ -7,9 +7,13 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
+	"jarvis-bot/internal/i18n"
+	grprov "jarvis-bot/internal/providers/gr"
 	"jarvis-bot/internal/store"
+	"jarvis-bot/internal/watch"
 )
 
 // ── stats ───────────────────────────────────────────────────────────────────
@@ -21,6 +25,31 @@ type providerStateJSON struct {
 	Polls     int        `json:"polls"`
 	Failures  int        `json:"failures"`
 	LastPoll  *time.Time `json:"last_poll"`
+	// From poll_runs (true on every instance; the fields above come from this
+	// instance's scheduler, which only runs on the leader).
+	LastOK    *time.Time `json:"last_ok"`
+	Polls1h   int        `json:"polls_1h"`
+	Failed1h  int        `json:"failed_1h"`
+	ErrorRate float64    `json:"error_rate_1h"`
+}
+
+// kpi is a dashboard value with the value a week earlier (nil = unknown).
+type kpi struct {
+	Value int  `json:"value"`
+	Prev  *int `json:"prev"`
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// targetLabel turns a target key into a display label and date when the
+// provider's key format is known (gr: "<from>-<to>-YYYY-MM-DD").
+func targetLabel(provider, key string) (label, date string) {
+	if provider == "gr" {
+		if parts := strings.SplitN(key, "-", 3); len(parts) == 3 {
+			return grprov.RouteLabel(parts[0], parts[1]), parts[2]
+		}
+	}
+	return key, ""
 }
 
 func (s *Server) adminStats(w http.ResponseWriter, r *http.Request) {
@@ -46,24 +75,62 @@ func (s *Server) adminStats(w http.ResponseWriter, r *http.Request) {
 		polls = append(polls, map[string]any{"hour": p.Hour, "provider": p.Provider, "total": p.Total, "ok": p.Ok,
 			"success_rate": rate, "p50_ms": p.P50Ms, "p95_ms": p.P95Ms})
 	}
-	providers := []providerStateJSON{}
+
+	// One card per enabled provider: scheduler state (leader) + poll_runs.
+	byName := map[string]*providerStateJSON{}
+	providers := []*providerStateJSON{}
+	card := func(name string) *providerStateJSON {
+		if c, ok := byName[name]; ok {
+			return c
+		}
+		c := &providerStateJSON{Name: name, Breaker: "closed"}
+		byName[name] = c
+		providers = append(providers, c)
+		return c
+	}
+	for _, name := range s.d.Providers {
+		card(name)
+	}
 	if s.d.Check != nil {
 		for _, ps := range s.d.Check.States() {
-			v := providerStateJSON{Name: ps.Name, Breaker: ps.Breaker, Polls: ps.Polls, Failures: ps.Failures}
+			c := card(ps.Name)
+			c.Breaker, c.Polls, c.Failures = ps.Breaker, ps.Polls, ps.Failures
 			if !ps.OpenUntil.IsZero() {
-				t := ps.OpenUntil
-				v.OpenUntil = &t
+				c.OpenUntil = ptr(ps.OpenUntil)
 			}
 			if !ps.LastPoll.IsZero() {
-				t := ps.LastPoll
-				v.LastPoll = &t
+				c.LastPoll = ptr(ps.LastPoll)
 			}
-			providers = append(providers, v)
 		}
 	}
+	for _, h := range st.Health {
+		c := card(h.Provider)
+		if !h.LastOk.IsZero() {
+			c.LastOK = ptr(h.LastOk)
+		}
+		c.Polls1h, c.Failed1h = int(h.Total), int(h.Failed)
+		if h.Total > 0 {
+			c.ErrorRate = float64(h.Failed) / float64(h.Total)
+		}
+	}
+
+	top := make([]map[string]any, 0, len(st.TopTargets))
+	for _, t := range st.TopTargets {
+		label, date := targetLabel(t.Provider, t.TargetKey)
+		top = append(top, map[string]any{"provider": t.Provider, "target_key": t.TargetKey, "label": label, "date": date, "count": t.N})
+	}
+	k := st.KPIs
 	writeJSON(w, http.StatusOK, map[string]any{
-		"users":          map[string]any{"total": st.Users.Total, "new_7d": st.Users.New7d, "dau": st.Users.Dau},
+		"users": map[string]any{"total": st.Users.Total, "new_7d": st.Users.New7d, "dau": st.Users.Dau},
+		"kpis": map[string]kpi{
+			"users":          {int(k.UsersTotal), ptr(int(k.UsersTotalPrev))},
+			"new_7d":         {int(k.New7d), ptr(int(k.New7dPrev))},
+			"dau":            {int(k.Dau), ptr(int(k.DauPrev))},
+			"active_watches": {int(k.ActiveWatches), nil}, // no history of watch states
+			"alerts_today":   {int(k.AlertsToday), ptr(int(k.AlertsTodayPrev))},
+		},
 		"active_watches": active, "alerts_per_day": alerts, "polls_per_hour": polls, "providers": providers,
+		"top_targets": top,
 	})
 }
 
@@ -181,6 +248,23 @@ func (s *Server) adminPatchUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, adminUser(u, n))
 }
 
+// adminUserNotifications lists a user's notifications, rendered in the
+// admin's language.
+func (s *Server) adminUserNotifications(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.d.Users.ByID(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+		notFound(w, "user")
+		return
+	} else if err != nil {
+		internal(w, r, "get user", err)
+		return
+	}
+	s.writeNotifications(w, r, id, principal(r).Lang)
+}
+
 // ── watches, poll runs ──────────────────────────────────────────────────────
 
 func optStr(r *http.Request, k string) *string {
@@ -209,7 +293,12 @@ func (s *Server) adminListWatches(w http.ResponseWriter, r *http.Request) {
 		}
 		userID = &id
 	}
-	rows, err := s.d.Reads.AdminWatches(r.Context(), status, optStr(r, "provider"), userID, before, limit+1)
+	date := optStr(r, "date")
+	if date != nil && !dateRe.MatchString(*date) {
+		badRequest(w, "date must be YYYY-MM-DD")
+		return
+	}
+	rows, err := s.d.Reads.AdminWatches(r.Context(), status, optStr(r, "provider"), date, userID, before, limit+1)
 	if err != nil {
 		internal(w, r, "admin watches", err)
 		return
@@ -219,6 +308,38 @@ func (s *Server) adminListWatches(w http.ResponseWriter, r *http.Request) {
 		views = append(views, s.watchView(principal(r).Lang, x, true))
 	}
 	writeJSON(w, http.StatusOK, paginate(views, limit, func(v watchJSON) int64 { return v.ID }))
+}
+
+var dateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+
+// maxBulk caps one bulk cancel request.
+const maxBulk = 500
+
+func (s *Server) adminCancelWatches(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs    []int64 `json:"ids"`
+		Reason string  `json:"reason"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if len(body.IDs) == 0 || len(body.IDs) > maxBulk {
+		badRequest(w, "ids must have 1 to %d entries", maxBulk)
+		return
+	}
+	ctx, actor := r.Context(), principal(r).UserID
+	done, err := s.d.Reads.CancelWatches(ctx, body.IDs)
+	if err != nil {
+		internal(w, r, "cancel watches", err)
+		return
+	}
+	if done == nil {
+		done = []int64{}
+	}
+	if len(done) > 0 {
+		_ = s.d.Audit.Log(ctx, &actor, "watch.cancel_bulk", "watches", map[string]any{"ids": done, "reason": body.Reason})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cancelled": done})
 }
 
 type pollRunJSON struct {
@@ -246,7 +367,7 @@ func (s *Server) adminListPollRuns(w http.ResponseWriter, r *http.Request) {
 		}
 		okFilter = &b
 	}
-	rows, err := s.d.Reads.AdminPollRuns(r.Context(), optStr(r, "provider"), okFilter, before, limit+1)
+	rows, err := s.d.Reads.AdminPollRuns(r.Context(), optStr(r, "provider"), optStr(r, "target"), okFilter, before, limit+1)
 	if err != nil {
 		internal(w, r, "poll runs", err)
 		return
@@ -259,88 +380,146 @@ func (s *Server) adminListPollRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, paginate(items, limit, func(p pollRunJSON) int64 { return p.ID }))
 }
 
+func (s *Server) adminPollErrors(w http.ResponseWriter, r *http.Request) {
+	hours := 24
+	if v := r.URL.Query().Get("hours"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 24*30 {
+			badRequest(w, "hours must be 1 to 720")
+			return
+		}
+		hours = n
+	}
+	rows, err := s.d.Reads.PollErrors(r.Context(), s.d.Now().Add(-time.Duration(hours)*time.Hour))
+	if err != nil {
+		internal(w, r, "poll errors", err)
+		return
+	}
+	items := make([]map[string]any, 0, len(rows))
+	for _, g := range rows {
+		items = append(items, map[string]any{"provider": g.Provider, "error": g.Error, "count": g.N, "last_at": g.LastAt})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hours": hours, "items": items})
+}
+
 // ── settings ────────────────────────────────────────────────────────────────
 
-// settingRules: only these keys may be changed, each with a validator.
-var settingRules = []struct {
-	re    *regexp.Regexp
-	check func(raw json.RawMessage) error
-}{
-	{regexp.MustCompile(`^(gr|nike)\.check_interval$`), durationAtLeast(time.Minute)},
-	{regexp.MustCompile(`^alert_repeat$`), durationAtLeast(time.Minute)},
-	{regexp.MustCompile(`^heartbeat_every$`), durationZeroOrAtLeast(10 * time.Minute)},
-	{regexp.MustCompile(`^quota\.[a-z]+\.min_check_interval$`), durationAtLeast(time.Minute)},
-	{regexp.MustCompile(`^(gr|nike)\.max_rps$`), numberIn(0.01, 5)},
-	{regexp.MustCompile(`^quota\.[a-z]+\.max_active_watches$`), intIn(1, 1000)},
-	{regexp.MustCompile(`^retention\.(poll_runs|seat_snapshots|notifications)_days$`), intIn(1, 3650)},
+// settingDef describes one editable app_settings key. Keys not listed here
+// are read-only from the API. Defaults mirror the migration seeds / code
+// defaults so the form can show them even when a row is missing.
+type settingDef struct {
+	Key     string `json:"key"`
+	Type    string `json:"type"` // duration | number | integer
+	Default any    `json:"default"`
+	Min     any    `json:"min"`
+	Max     any    `json:"max"`
+	ZeroOff bool   `json:"zero_off"` // duration "0s" turns the feature off
+	minDur  time.Duration
+	minNum  float64
+	maxNum  float64
 }
 
-func parseDur(raw json.RawMessage) (time.Duration, error) {
-	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return 0, errors.New(`must be a duration string like "90s" or "10m"`)
-	}
-	d, err := time.ParseDuration(s)
-	if err != nil {
-		return 0, errors.New(`must be a duration string like "90s" or "10m"`)
-	}
-	return d, nil
+func dur(key, def string, min time.Duration, zeroOff bool) settingDef {
+	return settingDef{Key: key, Type: "duration", Default: def, Min: shortDur(min), ZeroOff: zeroOff, minDur: min}
 }
 
-func durationAtLeast(min time.Duration) func(json.RawMessage) error {
-	return func(raw json.RawMessage) error {
-		d, err := parseDur(raw)
-		if err == nil && d < min {
-			err = fmt.Errorf("must be at least %s", min)
+// shortDur formats durations without trailing zero units: "1m", "2h", "1m30s".
+func shortDur(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}
+
+func num(key string, def, min, max float64) settingDef {
+	return settingDef{Key: key, Type: "number", Default: def, Min: min, Max: max, minNum: min, maxNum: max}
+}
+
+func integer(key string, def, min, max int) settingDef {
+	return settingDef{Key: key, Type: "integer", Default: def, Min: min, Max: max, minNum: float64(min), maxNum: float64(max)}
+}
+
+var settingDefs = []settingDef{
+	dur("gr.check_interval", "60s", time.Minute, false),
+	num("gr.max_rps", 0.5, 0.01, 5),
+	dur("nike.check_interval", "10m", time.Minute, false),
+	num("nike.max_rps", 0.2, 0.01, 5),
+	dur("alert_repeat", "10m", time.Minute, false),
+	dur("heartbeat_every", "6h", 10*time.Minute, true),
+	integer("quota.free.max_active_watches", 5, 1, 1000),
+	dur("quota.free.min_check_interval", "60s", time.Minute, false),
+	integer("retention.poll_runs_days", 30, 1, 3650),
+	integer("retention.seat_snapshots_days", 180, 1, 3650),
+	integer("retention.notifications_days", 90, 1, 3650),
+}
+
+func findSetting(key string) (settingDef, bool) {
+	for _, d := range settingDefs {
+		if d.Key == key {
+			return d, true
 		}
-		return err
 	}
+	return settingDef{}, false
 }
 
-func durationZeroOrAtLeast(min time.Duration) func(json.RawMessage) error {
-	return func(raw json.RawMessage) error {
-		d, err := parseDur(raw)
-		if err == nil && d != 0 && d < min {
-			err = fmt.Errorf(`must be "0s" (off) or at least %s`, min)
+// check validates raw against the definition.
+func (d settingDef) check(raw json.RawMessage) error {
+	switch d.Type {
+	case "duration":
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return errors.New(`must be a duration string like "90s" or "10m"`)
 		}
-		return err
-	}
-}
-
-func numberIn(min, max float64) func(json.RawMessage) error {
-	return func(raw json.RawMessage) error {
+		v, err := time.ParseDuration(s)
+		if err != nil {
+			return errors.New(`must be a duration string like "90s" or "10m"`)
+		}
+		if d.ZeroOff && v == 0 {
+			return nil
+		}
+		if v < d.minDur {
+			if d.ZeroOff {
+				return fmt.Errorf(`must be "0s" (off) or at least %s`, d.minDur)
+			}
+			return fmt.Errorf("must be at least %s", d.minDur)
+		}
+	case "number":
 		var f float64
-		if err := json.Unmarshal(raw, &f); err != nil || f < min || f > max {
-			return fmt.Errorf("must be a number between %g and %g", min, max)
+		if err := json.Unmarshal(raw, &f); err != nil || f < d.minNum || f > d.maxNum {
+			return fmt.Errorf("must be a number between %g and %g", d.minNum, d.maxNum)
 		}
-		return nil
-	}
-}
-
-func intIn(min, max int) func(json.RawMessage) error {
-	return func(raw json.RawMessage) error {
+	case "integer":
 		var n int
-		if err := json.Unmarshal(raw, &n); err != nil || n < min || n > max {
-			return fmt.Errorf("must be an integer between %d and %d", min, max)
+		if err := json.Unmarshal(raw, &n); err != nil || float64(n) < d.minNum || float64(n) > d.maxNum {
+			return fmt.Errorf("must be an integer between %g and %g", d.minNum, d.maxNum)
 		}
-		return nil
 	}
+	return nil
 }
 
 // validateSetting returns nil if key may be set to raw.
 func validateSetting(key string, raw json.RawMessage) error {
-	for _, rule := range settingRules {
-		if rule.re.MatchString(key) {
-			return rule.check(raw)
-		}
+	d, ok := findSetting(key)
+	if !ok {
+		return errors.New("unknown or read-only setting")
 	}
-	return errors.New("unknown or read-only setting")
+	return d.check(raw)
+}
+
+type changedByJSON struct {
+	UserID *int64  `json:"user_id"`
+	Name   *string `json:"name"`
 }
 
 type settingJSON struct {
-	Key       string          `json:"key"`
-	Value     json.RawMessage `json:"value"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	settingDef
+	Value     json.RawMessage `json:"value"` // null = not set, the default applies
+	UpdatedAt *time.Time      `json:"updated_at"`
+	UpdatedBy *changedByJSON  `json:"updated_by"`
 }
 
 func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request) {
@@ -349,9 +528,33 @@ func (s *Server) writeSettings(w http.ResponseWriter, r *http.Request) {
 		internal(w, r, "settings", err)
 		return
 	}
-	items := make([]settingJSON, 0, len(rows))
+	changes, err := s.d.Reads.SettingChanges(r.Context())
+	if err != nil {
+		internal(w, r, "setting changes", err)
+		return
+	}
+	have := map[string]store.SettingRow{}
 	for _, x := range rows {
-		items = append(items, settingJSON{Key: x.Key, Value: x.Value, UpdatedAt: x.UpdatedAt})
+		have[x.Key] = x
+	}
+	by := map[string]store.SettingChange{}
+	for _, c := range changes {
+		by[strings.TrimPrefix(c.Entity, "setting:")] = c
+	}
+	items := make([]settingJSON, 0, len(settingDefs))
+	for _, d := range settingDefs {
+		it := settingJSON{settingDef: d, Value: json.RawMessage("null")}
+		if row, ok := have[d.Key]; ok {
+			it.Value, it.UpdatedAt = row.Value, ptr(row.UpdatedAt)
+		}
+		if c, ok := by[d.Key]; ok {
+			name := c.ActorUsername
+			if name == nil {
+				name = c.ActorFirstName
+			}
+			it.UpdatedBy = &changedByJSON{UserID: c.ActorUserID, Name: name}
+		}
+		items = append(items, it)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -390,6 +593,7 @@ func (s *Server) adminPutSettings(w http.ResponseWriter, r *http.Request) {
 type auditJSON struct {
 	ID          int64           `json:"id"`
 	ActorUserID *int64          `json:"actor_user_id"`
+	ActorName   *string         `json:"actor_name"`
 	Action      string          `json:"action"`
 	Entity      string          `json:"entity"`
 	Data        json.RawMessage `json:"data"`
@@ -401,14 +605,75 @@ func (s *Server) adminAudit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.d.Reads.AuditPage(r.Context(), before, limit+1)
+	var actor *int64
+	if v := r.URL.Query().Get("actor"); v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			badRequest(w, "bad actor")
+			return
+		}
+		actor = &id
+	}
+	rows, err := s.d.Reads.AdminAudit(r.Context(), actor, r.URL.Query().Get("action"), before, limit+1)
 	if err != nil {
 		internal(w, r, "audit", err)
 		return
 	}
 	items := make([]auditJSON, 0, len(rows))
 	for _, a := range rows {
-		items = append(items, auditJSON{ID: a.ID, ActorUserID: a.ActorUserID, Action: a.Action, Entity: a.Entity, Data: a.Data, At: a.At})
+		name := a.ActorUsername
+		if name == nil {
+			name = a.ActorFirstName
+		}
+		items = append(items, auditJSON{ID: a.ID, ActorUserID: a.ActorUserID, ActorName: name, Action: a.Action,
+			Entity: a.Entity, Data: a.Data, At: a.At})
 	}
 	writeJSON(w, http.StatusOK, paginate(items, limit, func(a auditJSON) int64 { return a.ID }))
+}
+
+// ── broadcast ───────────────────────────────────────────────────────────────
+
+const maxBroadcast = 1000
+
+// adminBroadcast queues a system message for every reachable user (optionally
+// one language) through the outbox, so the sender's rate limits apply.
+// dry_run only counts recipients (the preview).
+func (s *Server) adminBroadcast(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Text   string `json:"text"`
+		Lang   string `json:"lang"`
+		DryRun bool   `json:"dry_run"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	body.Text = strings.TrimSpace(body.Text)
+	switch {
+	case body.Text == "" || len([]rune(body.Text)) > maxBroadcast:
+		badRequest(w, "text must be 1 to %d characters", maxBroadcast)
+		return
+	case body.Lang != "" && body.Lang != "en" && body.Lang != "ru" && body.Lang != "ka":
+		badRequest(w, "lang must be en, ru, ka or empty")
+		return
+	}
+	ctx := r.Context()
+	if body.DryRun {
+		n, err := s.d.Reads.BroadcastRecipients(ctx, body.Lang)
+		if err != nil {
+			internal(w, r, "broadcast recipients", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"recipients": n, "queued": false})
+		return
+	}
+	payload, _ := json.Marshal(watch.Payload{Msg: i18n.M("broadcast", "text", body.Text)})
+	n, err := s.d.Reads.Broadcast(ctx, body.Lang, payload)
+	if err != nil {
+		internal(w, r, "broadcast", err)
+		return
+	}
+	actor := principal(r).UserID
+	_ = s.d.Audit.Log(ctx, &actor, "broadcast.send", "notifications",
+		map[string]any{"lang": body.Lang, "recipients": n, "text": body.Text})
+	writeJSON(w, http.StatusOK, map[string]any{"recipients": n, "queued": true})
 }
