@@ -2,53 +2,42 @@
 // an "Open in Telegram" button. (Inside Telegram the app never shows this.)
 // The widget only works on the domain set for the bot with BotFather /setdomain.
 import { BellRing, CalendarRange, Send, TrainFront } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router";
-import { useQueryClient } from "@tanstack/react-query";
-import { ApiError } from "@/api/client";
-import { loginWithWidget, useMeta } from "@/api/queries";
+import { useSearchParams } from "react-router";
+import { useMeta } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 
-declare global {
-  interface Window {
-    onTelegramAuth?: (user: Record<string, string | number>) => void;
-  }
-}
-
-function LoginWidget({ bot, onError }: { bot: string; onError: (msg: string) => void }) {
+/** LoginWidget renders Telegram's Login Widget in redirect mode: after the
+ *  user confirms, Telegram sends the browser to the callback, which sets the
+ *  session cookie and redirects to "/". (The callback mode, data-onauth, needs
+ *  eval, which our CSP forbids.) */
+function LoginWidget({ bot }: { bot: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const navigate = useNavigate();
-  const qc = useQueryClient();
   useEffect(() => {
-    window.onTelegramAuth = (user) => {
-      loginWithWidget(user)
-        .then(() => qc.invalidateQueries().then(() => navigate("/", { replace: true })))
-        .catch((e: unknown) => onError(e instanceof ApiError ? e.message : String(e)));
-    };
     const s = document.createElement("script");
     s.src = "https://telegram.org/js/telegram-widget.js?22";
     s.async = true;
     s.setAttribute("data-telegram-login", bot);
     s.setAttribute("data-size", "large");
     s.setAttribute("data-radius", "12");
-    s.setAttribute("data-onauth", "onTelegramAuth(user)");
+    s.setAttribute("data-auth-url", `${window.location.origin}/api/v1/auth/telegram-login/callback`);
     s.setAttribute("data-request-access", "write");
     ref.current?.appendChild(s);
     const el = ref.current;
-    return () => {
-      delete window.onTelegramAuth;
-      el?.replaceChildren();
-    };
-  }, [bot, navigate, onError, qc]);
+    return () => el?.replaceChildren();
+  }, [bot]);
   return <div ref={ref} className="flex min-h-12 justify-center" />;
 }
 
 export function LoginPage() {
   const { t } = useTranslation();
   const meta = useMeta();
-  const [error, setError] = useState("");
+  // The login callback redirects back here with ?error=<code> on failure.
+  const [params] = useSearchParams();
+  const code = params.get("error");
+  const error = code ? t(code === "account_banned" ? "login.errorBanned" : "login.errorFailed") : "";
   const bot = meta.data?.bot_username ?? ""; // /meta is public
 
   const features = [
@@ -86,7 +75,7 @@ export function LoginPage() {
         <Card className="space-y-4 text-center">
           <h2 className="font-semibold">{t("login.title")}</h2>
           {bot ? (
-            <LoginWidget bot={bot} onError={setError} />
+            <LoginWidget bot={bot} />
           ) : (
             <p className="text-sm text-muted-foreground">{t("login.widgetUnavailable")}</p>
           )}

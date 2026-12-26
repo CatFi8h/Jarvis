@@ -175,25 +175,37 @@ Needs Go, Docker (for Postgres; `NO_DB=1` to use your own `DATABASE_URL`) and
 ./run.sh stop | restart | status | logs
 ```
 
-### Anywhere with Docker — `docker compose`
+### In Docker at home — `./run.sh docker`
 
-Runs Postgres, the bot and a cloudflared tunnel as three containers (the bot
-waits for Postgres to be healthy and migrates it); works the same on a
-laptop or a VPS. `restart: unless-stopped` brings it back after crashes and
-reboots (as long as Docker starts on boot).
+`deploy/home/compose.yml`: Postgres, the bot and a Cloudflare tunnel (named on
+your domain, or a quick tunnel), using this repo's `.env`. Containers restart
+on crashes and come back with Docker after a reboot.
 
 ```sh
-docker compose up -d --build   # start / update after code changes
-docker compose logs -f bot     # watch logs
-docker compose down            # stop
+./run.sh docker up -d          # start (image from GHCR; add --build to build here)
+./run.sh docker logs -f jarvis
+./run.sh docker down
 ```
 
-To move to a server: copy the repo and `.env`, `pg_dump` the database and
-restore it there, then `docker compose up -d --build`.
-Postgres data lives in the `jarvis_pgdata` Docker volume (`docker compose down -v` deletes it).
+Step by step, incl. Cloudflare setup: [docs/deploy-home.md](docs/deploy-home.md).
 
-Only one copy of the bot may run per token (Telegram allows a single
-`getUpdates` listener) — stop the local one before starting it elsewhere.
+### Production on a VPS
+
+`deploy/vps/`: the GHCR image + Postgres + Caddy (automatic HTTPS) at
+`https://trains.yurchenko.dev`, nightly backups (`backup.sh` / `restore.sh`,
+systemd timer), deploys from GitHub Actions (`.github/workflows/release.yml`:
+image on every merge to master, deploy after approval). Beginner guide:
+[docs/deploy-vps.md](docs/deploy-vps.md); operations (deploy, roll back,
+restore, rotate the token, breaker open, API changed):
+[docs/runbook.md](docs/runbook.md).
+
+Health: `GET /healthz` (process up) and `GET /readyz` (database, migrations,
+leader, version) — point an uptime monitor at `/healthz`.
+
+Postgres data lives in the `jarvis_pgdata` Docker volume locally (`make
+db-up`, `./run.sh docker` share it). Only one copy of the bot may run per
+token (Telegram allows a single `getUpdates` listener) — stop the local one
+before starting it elsewhere.
 
 ### Turning providers off
 

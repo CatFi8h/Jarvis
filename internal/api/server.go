@@ -8,6 +8,7 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -54,6 +55,7 @@ type Deps struct {
 	AppURL    func() string // Mini App URL ("" if unknown)
 	BotName   func() string // bot @username without @ ("" until known): Login Widget, t.me links
 	Web       http.Handler  // the SPA, served for every non-/api path (nil = none)
+	Ready     ReadyFunc     // /readyz (nil = no ops endpoints)
 	Now       func() time.Time
 }
 
@@ -93,6 +95,9 @@ func (s *Server) Handler() http.Handler {
 	user("PATCH /api/v1/me", s.patchMe)
 	// Public: the signed-out landing page needs the bot name; nothing here is private.
 	mux.Handle("GET /api/v1/meta", http.HandlerFunc(s.getMeta))
+	if s.d.Ready != nil {
+		opsRoutes(mux, s.d.Ready)
+	}
 	user("GET /api/v1/trains", s.listTrains)
 	user("GET /api/v1/watches", s.listWatches)
 	user("POST /api/v1/watches", s.createWatch)
@@ -149,7 +154,13 @@ func (s *Server) authedWith(h http.HandlerFunc, admin bool, bucket func(userID i
 
 // Run serves until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) {
-	srv := &http.Server{Addr: s.addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second,
+	serve(ctx, s.addr, s.Handler(), platformlog.For("api"))
+}
+
+// serve runs an HTTP server until ctx ends, then drains in-flight requests
+// for up to 5 s (graceful shutdown).
+func serve(ctx context.Context, addr string, h http.Handler, log *slog.Logger) {
+	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 120 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -157,8 +168,7 @@ func (s *Server) Run(ctx context.Context) {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
-	log := platformlog.For("api")
-	log.Info("listening", "addr", s.addr)
+	log.Info("listening", "addr", addr)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("server error", "err", err)
 	}

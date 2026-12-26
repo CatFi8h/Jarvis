@@ -28,6 +28,7 @@ import (
 	"jarvis-bot/internal/i18n"
 	"jarvis-bot/internal/nike"
 	"jarvis-bot/internal/notify"
+	"jarvis-bot/internal/platform/buildinfo"
 	"jarvis-bot/internal/platform/config"
 	"jarvis-bot/internal/platform/db"
 	platformlog "jarvis-bot/internal/platform/log"
@@ -64,14 +65,17 @@ type WatchStore interface {
 // Bot wires the Telegram client, scheduler, sender and command handlers, and
 // routes incoming updates.
 type Bot struct {
-	tg       *tg.Telegram
-	pool     *pgxpool.Pool // leader lock; nil in tests
-	users    UserStore
-	watches  WatchStore
-	commands map[string]Commands
-	sched    *watch.Scheduler
-	sender   *notify.Sender
-	sessions *store.Sessions // expired-session cleanup job
+	tg        *tg.Telegram
+	pool      *pgxpool.Pool // leader lock; nil in tests
+	users     UserStore
+	watches   WatchStore
+	commands  map[string]Commands
+	sched     *watch.Scheduler
+	sender    *notify.Sender
+	sessions  *store.Sessions  // expired-session cleanup job
+	retention *store.Retention // daily deletion of old poll runs, snapshots, notifications
+	leader    atomic.Bool      // true while this instance holds the leader lock
+	ops       *api.OpsServer   // /healthz + /readyz when the Mini App is off
 
 	web           *api.Server  // REST API + Mini App; nil when the Mini App is off
 	botUser       atomic.Value // string: the bot's @username (from getMe), "" until known
@@ -155,7 +159,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 	}
 
 	b := &Bot{tg: tgc, pool: pool, users: users, watches: watches, commands: commands, sched: sched,
-		sessions: store.NewSessions(pool)}
+		sessions: store.NewSessions(pool), retention: store.NewRetention(pool, settings)}
 	b.webURL.Store("")
 	b.botUser.Store("")
 	b.sender = notify.New(store.NewOutbox(pool), tgc, b.appURL)
@@ -176,7 +180,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 				Auth: auth.NewService(token, users, store.NewSessions(pool), store.NewAudit(pool)),
 				GR:   grApp, Check: sched, Users: users, Watches: watches, Reads: store.NewReads(pool),
 				Settings: settings, Audit: store.NewAudit(pool), Quotas: quotas,
-				Providers: names, AppURL: b.appURL, BotName: b.botName, Web: webui.Handler(),
+				Providers: names, AppURL: b.appURL, BotName: b.botName, Web: webui.Handler(), Ready: b.ready,
 			}
 			if nikeApp != nil {
 				deps.Nike = nikeApp
@@ -189,7 +193,36 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*Bot, error) {
 			}
 		}
 	}
+	if b.web == nil {
+		b.ops = api.NewOps(cfg.WebApp.Addr, b.ready)
+	}
 	return b, nil
+}
+
+// ready is /readyz: the database answers and the schema is current.
+func (b *Bot) ready(ctx context.Context) api.ReadyState {
+	st := api.ReadyState{DB: "ok", Migrations: "ok", Leader: b.leader.Load(), Version: buildinfo.Version,
+		Commit: buildinfo.Commit, StartedAt: buildinfo.Started(), UptimeSec: int64(time.Since(buildinfo.Started()).Seconds())}
+	if b.pool == nil {
+		st.DB, st.Migrations = "error", "error"
+		return st
+	}
+	if err := b.pool.Ping(ctx); err != nil {
+		st.DB, st.Migrations = "error", "error"
+		logger().Warn("readyz: db ping", "err", err)
+		return st
+	}
+	sqlDB := db.SQL(b.pool) // adapter over the pool; Close leaves the pool open
+	defer func() { _ = sqlDB.Close() }()
+	switch pending, err := store.Pending(ctx, sqlDB); {
+	case err != nil:
+		st.Migrations = "error"
+		logger().Warn("readyz: migration status", "err", err)
+	case pending:
+		st.Migrations = "pending"
+	}
+	st.OK = st.DB == "ok" && st.Migrations == "ok"
+	return st
 }
 
 func logger() *slog.Logger { return platformlog.For("bot") }
@@ -219,15 +252,20 @@ func (b *Bot) fetchBotName(ctx context.Context) {
 // the leader lock, the Telegram listener, scheduler and sender. It returns when
 // ctx is cancelled.
 func (b *Bot) Run(ctx context.Context) {
+	logger().Info("starting", "version", buildinfo.Version, "commit", buildinfo.Commit)
 	if b.web != nil {
 		go b.fetchBotName(ctx)
 		go b.web.Run(ctx)
+	} else if b.ops != nil {
+		go b.ops.Run(ctx)
 	}
 	db.RunAsLeader(ctx, b.pool, db.LeaderLockKey, db.LeaderRetry, b.lead)
 }
 
 // lead runs the single-instance parts until lctx ends.
 func (b *Bot) lead(lctx context.Context) {
+	b.leader.Store(true)
+	defer b.leader.Store(false)
 	var wg sync.WaitGroup
 	for name, fn := range map[string]func(context.Context){"scheduler": b.sched.Run, "sender": b.sender.Run, "jobs": b.runJobs} {
 		wg.Add(1)
@@ -271,12 +309,22 @@ func runSafe(ctx context.Context, name string, fn func(context.Context)) {
 	fn(ctx)
 }
 
-// runJobs runs periodic maintenance: expired sessions are deleted at start
-// and then daily.
+// runJobs runs periodic maintenance at start and then daily: expired
+// sessions are deleted and old rows go by the retention.* settings.
 func (b *Bot) runJobs(ctx context.Context) {
 	t := time.NewTicker(24 * time.Hour)
 	defer t.Stop()
 	for {
+		if b.retention != nil {
+			res, err := b.retention.Run(ctx, time.Now())
+			switch {
+			case err != nil && ctx.Err() == nil:
+				logger().Error("retention", "err", err)
+			case res.PollRuns+res.Snapshots+res.Notifications > 0:
+				logger().Info("retention deleted old rows", "poll_runs", res.PollRuns,
+					"seat_snapshots", res.Snapshots, "notifications", res.Notifications)
+			}
+		}
 		if b.sessions != nil {
 			n, err := b.sessions.DeleteExpired(ctx)
 			switch {

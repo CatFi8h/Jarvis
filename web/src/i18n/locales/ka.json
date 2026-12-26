@@ -119,7 +119,9 @@
     "screenshotAlt": "Train Watch ტელეფონზე",
     "title": "შესვლა Telegram-ით",
     "widgetUnavailable": "შესვლა იტვირთება — სცადეთ ცოტა ხანში.",
-    "openBot": "Telegram-ში გახსნა"
+    "openBot": "Telegram-ში გახსნა",
+    "errorFailed": "შესვლა ვერ მოხერხდა — სცადეთ თავიდან.",
+    "errorBanned": "ეს ანგარიში დაბლოკილია."
   },
   "admin": {
     "title": "ადმინი",
@@ -277,7 +279,8 @@
       "recipients": "მიმღები: {{count}}",
       "confirm": "გაიგზავნოს ეს შეტყობინება ({{count}} მიმღები)? გაუქმება შეუძლებელია.",
       "queued": "რიგშია {{count}} მიმღებისთვის."
-    }
+    },
+    "app": "ვერსია {{version}} ({{commit}}), გაშვებულია {{since}}"
   },
   "notFound": {
     "title": "გვერდი ვერ მოიძებნა",

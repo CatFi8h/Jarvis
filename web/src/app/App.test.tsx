@@ -59,6 +59,11 @@ describe("app shell", () => {
     );
   });
 
+  it("login shows the callback's error", async () => {
+    renderWith(<AppRoutes />, "/login?error=account_banned");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This account is banned.");
+  });
+
   it("search offers both directions and a swap button", async () => {
     renderWith(<AppRoutes />, "/");
     expect(await screen.findByRole("button", { name: "Swap direction" })).toBeInTheDocument();

@@ -114,17 +114,36 @@ func recoverer(next http.Handler) http.Handler {
 	})
 }
 
-// securityHeaders: JSON API responses can't be sniffed, framed or cached.
-// The Mini App pages are left frameable (Telegram Web shows them in an iframe).
+// appCSP is the policy for the SPA pages. They load only their own bundle,
+// plus Telegram's Login Widget (telegram.org script → oauth.telegram.org
+// iframe). Inline style attributes are allowed: React and ECharts set them.
+// frame-ancestors lets Telegram's web clients embed the Mini App (the mobile
+// and desktop apps use a webview, not a frame).
+const appCSP = "default-src 'self'; " +
+	"script-src 'self' https://telegram.org; " +
+	"frame-src https://oauth.telegram.org https://telegram.org; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data: https://telegram.org https://t.me https://*.telegram.org; " +
+	"font-src 'self' data:; connect-src 'self'; " +
+	"base-uri 'self'; form-action 'self'; object-src 'none'; " +
+	"frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+
+// securityHeaders sets headers on every response. JSON API responses can't be
+// sniffed, framed or cached; the SPA gets appCSP. HSTS is ignored by browsers
+// over plain HTTP, so it's safe to always send (TLS ends at Caddy/cloudflared).
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 			h.Set("Cache-Control", "no-store")
 			h.Set("X-Frame-Options", "DENY")
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		} else {
+			h.Set("Content-Security-Policy", appCSP)
 		}
 		next.ServeHTTP(w, r)
 	})

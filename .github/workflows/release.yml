@@ -1,0 +1,136 @@
+name: Release
+
+# After CI passes on master: build the multi-arch image and push it to GHCR as
+# :<sha> and :latest. Then the deploy job waits for approval (GitHub
+# environment "production" with required reviewers), SSHes to the VPS, pins
+# that tag in /opt/jarvis/.env, pulls, restarts and checks /readyz.
+#
+# Run it by hand (Actions → Release → Run workflow) to redeploy or roll back to
+# any earlier tag (a commit sha that has an image).
+#
+# Secrets: VPS_HOST, VPS_USER, VPS_SSH_KEY (private key, the VPS has the public
+# key in ~/.ssh/authorized_keys). Optional: VPS_KNOWN_HOSTS (output of
+# `ssh-keyscan <host>`; without it the host key is trusted on first use).
+# Variable: PUBLIC_URL (default https://trains.yurchenko.dev).
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag to deploy (a commit sha; empty = latest built from master)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/jarvis
+
+jobs:
+  image:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - id: tag
+        run: echo "tag=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
+
+      - name: Lower-case image name (GHCR requires it)
+        run: echo "IMAGE=${IMAGE,,}" >> "$GITHUB_ENV"
+
+      # The runtime stage runs apk/adduser for arm64 too, which needs emulation.
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+            ${{ env.IMAGE }}:latest
+          build-args: |
+            VERSION=${{ steps.tag.outputs.tag }}
+            COMMIT=${{ steps.tag.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.tag.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: [image]
+    # Runs after a successful image build, or by hand; never for a skipped image.
+    if: always() && (needs.image.result == 'success' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.PUBLIC_URL || 'https://trains.yurchenko.dev' }}
+    env:
+      TAG: ${{ needs.image.outputs.tag || inputs.tag || 'latest' }}
+      PUBLIC_URL: ${{ vars.PUBLIC_URL || 'https://trains.yurchenko.dev' }}
+    steps:
+      - name: Check the tag
+        run: |
+          [[ "$TAG" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || { echo "bad tag: $TAG"; exit 1; }
+
+      - name: SSH key
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN: ${{ secrets.VPS_KNOWN_HOSTS }}
+          HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          if [ -n "$KNOWN" ]; then printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts; else ssh-keyscan -H "$HOST" > ~/.ssh/known_hosts; fi
+
+      - name: Pull and restart on the VPS
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          USER: ${{ secrets.VPS_USER }}
+        run: |
+          ssh -i ~/.ssh/id_deploy "$USER@$HOST" TAG="$TAG" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd /opt/jarvis
+          # Pin the tag so a reboot or a plain `docker compose up -d` keeps it.
+          if grep -q '^JARVIS_TAG=' .env; then sed -i "s/^JARVIS_TAG=.*/JARVIS_TAG=$TAG/" .env; else echo "JARVIS_TAG=$TAG" >> .env; fi
+          docker compose pull jarvis
+          docker compose up -d
+          docker image prune -f >/dev/null
+          REMOTE
+
+      - name: Wait for /readyz
+        run: |
+          for i in $(seq 1 30); do
+            body=$(curl -fsS "$PUBLIC_URL/readyz" || true)
+            echo "$body"
+            if echo "$body" | grep -q '"ok":true'; then
+              if [ "$TAG" = latest ] || echo "$body" | grep -q "\"version\":\"$TAG\""; then exit 0; fi
+            fi
+            sleep 5
+          done
+          echo "the app did not become ready with version $TAG" >&2
+          exit 1

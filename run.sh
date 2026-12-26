@@ -10,10 +10,14 @@
 #   ./run.sh restart    stop + start (rebuilds)
 #   ./run.sh status     is it running?
 #   ./run.sh logs       follow the log
+#   ./run.sh docker …   the full stack in Docker instead (deploy/home/compose.yml,
+#                       with this .env): ./run.sh docker up -d | logs -f | down
 #
 # Set NO_TUNNEL=1 to skip cloudflared and use WEBAPP_URL from .env as-is.
 # Postgres is started from docker-compose.yml (service "postgres") if Docker is
 # available; set NO_DB=1 to skip that and use your own DATABASE_URL.
+# Docker mode: COMPOSE_PROFILES=named (TUNNEL_TOKEN, DOMAIN) or quick in .env —
+# see docs/deploy-home.md.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -57,7 +61,9 @@ fg() {
   fi
 
   echo "building…"
-  go build -o "$BIN" ./cmd/jarvis
+  local version
+  version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
+  go build -ldflags "-X jarvis-bot/internal/platform/buildinfo.Version=$version" -o "$BIN" ./cmd/jarvis
 
   # Globals, not locals: the EXIT trap runs after fg has returned.
   cf_pid="" bot_pid=""
@@ -114,5 +120,11 @@ case "${1:-fg}" in
     if running; then echo "running (pid $(cat "$PID_FILE"))"; else echo "not running"; exit 1; fi
     ;;
   logs) touch "$LOG_FILE"; tail -n 50 -f "$LOG_FILE" ;;
-  *) sed -n '2,16p' "$0"; exit 2 ;;
+  docker)
+    shift
+    [[ -f .env ]] || { echo "no .env — cp .env.example .env and fill it in" >&2; exit 1; }
+    if running; then echo "the bare bot is running (./run.sh stop first): one listener per token" >&2; exit 1; fi
+    exec docker compose -f deploy/home/compose.yml --env-file .env "$@"
+    ;;
+  *) sed -n '2,20p' "$0"; exit 2 ;;
 esac

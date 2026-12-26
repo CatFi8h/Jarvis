@@ -416,6 +416,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/healthz": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Liveness */
+        get: operations["healthz"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/readyz": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Readiness: DB answers, migrations applied */
+        get: operations["readyz"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/telegram-login/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Login Widget redirect (data-auth-url)
+         * @description Telegram redirects the browser here with the signed user fields (id, first_name, username, photo_url, auth_date, hash) as query parameters. Success sets the session cookies and redirects to /; failure redirects to /login?error=<code>.
+         */
+        get: operations["loginWidgetCallback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -690,6 +744,14 @@ export interface components {
                 date: string;
                 count: number;
             }[];
+            /** @description This instance's build and uptime. */
+            app: {
+                version: string;
+                commit: string;
+                /** Format: date-time */
+                started_at: string;
+                uptime_s: number;
+            };
         };
         AdminUser: {
             id: number;
@@ -780,6 +842,20 @@ export interface components {
             value: number;
             /** @description Value a week earlier; null = no history. */
             prev: number | null;
+        };
+        ReadyState: {
+            ok: boolean;
+            /** @enum {string} */
+            db: "ok" | "error";
+            /** @enum {string} */
+            migrations: "ok" | "pending" | "error";
+            /** @description This instance runs the Telegram listener, scheduler and sender. */
+            leader: boolean;
+            version: string;
+            commit?: string;
+            /** Format: date-time */
+            started_at: string;
+            uptime_s: number;
         };
     };
     responses: {
@@ -1652,6 +1728,77 @@ export interface operations {
             413: components["responses"]["Error"];
             429: components["responses"]["Error"];
             500: components["responses"]["Error"];
+        };
+    };
+    healthz: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The process serves HTTP. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            "4XX": components["responses"]["Error"];
+        };
+    };
+    readyz: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ready. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyState"];
+                };
+            };
+            /** @description Not ready; the body says which part failed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyState"];
+                };
+            };
+            "4XX": components["responses"]["Error"];
+        };
+    };
+    loginWidgetCallback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to / (logged in) or /login?error=… (failed). */
+            303: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": components["responses"]["Error"];
         };
     };
 }
