@@ -35,8 +35,9 @@ Sources, all public, a handful of requests in total:
   parties**. Storing users' gr.com.ge credentials therefore goes against the
   site's guidance, even if it isn't explicitly forbidden.
 - **Recommendation:**
-  - **Do A now** (assisted checkout). A deep link with the date **works today**
-    (`departureDateFrom`), and our current Book link drops the date.
+  - **Do A now** (assisted checkout). The deep link with the date
+    (`departureDateFrom`) is verified, and Jarvis's Book link already uses
+    it; what's left is the page language and naming the train to pick.
   - **Treat B (auto-hold) as conditional**: only after a HAR capture confirms
     the hold mechanics, a lawyer answers the questions below, and ideally after
     asking Georgian Railway for partner access. Third-party sellers (tkt.ge,
@@ -117,8 +118,10 @@ https://gr.com.ge/en/search?startStationCode=56014&endStationCode=57151&departur
 
 One headless page load showed the results for that date, with seats per class.
 Other parameters the app reads: `returnDateFrom`, `child_passengers`,
-`disabled_passengers`. A specific train can't be preselected. Jarvis's current
-Book link (`provider.BookURL`) sends only the stations, so users land on today.
+`disabled_passengers`. A specific train can't be preselected. Jarvis's Book
+link (`providers/gr.bookURL`) already sends the stations, the date and the
+passenger counts. It always uses `/en/`, and the button doesn't say which
+train to pick.
 
 ### Rules from the terms (`terms-conditions-en`)
 
@@ -288,9 +291,8 @@ and security measures.
 - **Goal:** every alert and train card opens gr.com.ge on the right date, with
   the right number of passengers.
 - **Scope:**
-  - `providers/gr.bookURL(from, to, date)` adds `departureDateFrom=<date>` and
-    `standard_passengers=1`, plus `/{lang}/` in the path from the reader's
-    language.
+  - `providers/gr.bookURL` already has the date and passenger counts; add
+    `/{lang}/` in the path from the reader's language.
   - Book buttons in alerts and in the Mini App say which train to pick
     ("N812 17:10").
   - Fix the 20- vs 40-day sales window in `DateRange` after checking
