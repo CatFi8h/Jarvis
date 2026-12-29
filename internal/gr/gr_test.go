@@ -200,3 +200,20 @@ func TestRepliesInUserLanguage(t *testing.T) {
 		t.Errorf("ru past date: %q", got)
 	}
 }
+
+func TestParseDateSalesWindow(t *testing.T) {
+	now := time.Now()
+	last := grprov.LastSaleDate(now)
+	if d, err := parseDate(last); err != nil || d != last {
+		t.Fatalf("last sale day %s: %q %v", last, d, err)
+	}
+	day, _ := time.Parse("2006-01-02", last)
+	tooFar := day.AddDate(0, 0, 1).Format("2006-01-02")
+	_, err := parseDate(tooFar)
+	if !IsInvalid(err) || !strings.Contains(Message("en", err), "up to "+last) {
+		t.Fatalf("%s: %v", tooFar, err)
+	}
+	if d, err := parseDate("today"); err != nil || d != grprov.Today(now) {
+		t.Fatalf("today %q %v", d, err)
+	}
+}

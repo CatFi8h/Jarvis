@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"jarvis-bot/internal/i18n"
 	"jarvis-bot/internal/platform/config"
@@ -71,11 +72,49 @@ func RouteLabel(from, to string) string {
 // the alias keeps the package's existing name for it.
 type Config = config.GR
 
-func bookURL(c *Config, from, to, date string) string {
-	return fmt.Sprintf("https://gr.com.ge/en/search?startStationCode=%s&endStationCode=%s"+
-		"&departureDateFrom=%s&standard_passengers=%s&child_passengers=%s&disabled_passengers=%s",
-		from, to, date, c.Passengers, c.Child, c.Disabled)
+// LangTemplate in a book link stands for the reader's language; links built
+// once per poll (shared by every watcher) use it, and watch.LocalizeLink fills
+// it in per recipient.
+const LangTemplate = "{lang}"
+
+// siteLang maps our language to gr.com.ge's path segment (the site has ka, en,
+// ru and am); anything else gets English. LangTemplate passes through.
+func siteLang(lang string) string {
+	switch lang {
+	case "en", "ru", "ka", LangTemplate:
+		return lang
+	}
+	return "en"
 }
+
+// bookURL is the gr.com.ge search page for a route and date in lang, with the
+// configured passenger counts — the page lists that day's trains and seats.
+func bookURL(c *Config, lang, from, to, date string) string {
+	return fmt.Sprintf("https://gr.com.ge/%s/search?startStationCode=%s&endStationCode=%s"+
+		"&departureDateFrom=%s&standard_passengers=%s&child_passengers=%s&disabled_passengers=%s",
+		siteLang(lang), from, to, date, c.Passengers, c.Child, c.Disabled)
+}
+
+// SalesWindowDays: gr.com.ge sells online tickets this many calendar days
+// ahead, counting today ("Electronic travel documents for trains are sold up
+// to 20 calendar days before the train's departure" — terms; on 2026-12-27
+// the ticket search had seats for today+19 and nothing from today+20).
+const SalesWindowDays = 20
+
+// LastSaleDate is the last date on sale today (Tbilisi): today + 19.
+func LastSaleDate(now time.Time) string {
+	return now.In(tbilisiLoc).AddDate(0, 0, SalesWindowDays-1).Format("2006-01-02")
+}
+
+// Today is today's date in Tbilisi.
+func Today(now time.Time) string { return now.In(tbilisiLoc).Format("2006-01-02") }
+
+var tbilisiLoc = func() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Tbilisi"); err == nil {
+		return loc
+	}
+	return time.FixedZone("GET", 4*60*60)
+}()
 
 // ─────────────────────────── request building ──────────────────────────────
 

@@ -28,6 +28,11 @@ GR has a button-driven Mini App (no typing), also usable in a normal browser:
   cards (departure → arrival, duration, seats per class, lowest price, "on
   sale soon" / "watched" badges) with Watch and Book. A **Calendar** view shows
   a heatmap of known free seats per train and day; tap a cell to open that day.
+  Dates go up to 20 days ahead, the window gr.com.ge sells online (the bot's
+  `/gr_search` rejects later dates too).
+- **Book** buttons (Mini App and Telegram alerts) open gr.com.ge's results for
+  that route and date, in your language, and name the train to pick there
+  ("🎟 Book N812 17:10") — the site can't preselect a train.
 - **Watches** — grouped by date: status, last checked, a seat sparkline,
   check now / pause / mute / stop, and your quota ("3 / 5"). Each watch has a
   detail page with a free-seats timeline per class and markers for alerts sent.

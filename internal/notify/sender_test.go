@@ -287,7 +287,7 @@ func TestAlertRenderingAndButtons(t *testing.T) {
 	out.add(3, watch.KindAlert, &id, watch.Payload{
 		Msg: i18n.M("gr.alert", "id", 42, "train", 804, "from", "Tbilisi", "to", "Batumi", "time", "17:10",
 			"date", "2027-01-15", "classes", "Economy: 3 @ 35 GEL", "total", 3),
-		Link: "https://gr.com.ge/en/search?x=1",
+		Link: "https://gr.com.ge/{lang}/search?x=1", LinkHint: "N804 17:10",
 	})
 	out.rows[0].n.Lang = "ru"
 	_, _ = New(out, client, func() string { return "https://app.example" }).Flush(context.Background())
@@ -300,9 +300,25 @@ func TestAlertRenderingAndButtons(t *testing.T) {
 		Rows [][]map[string]any `json:"inline_keyboard"`
 	}
 	_ = json.Unmarshal(c.markup, &kb)
-	if len(kb.Rows) != 2 || kb.Rows[0][0]["url"] != "https://gr.com.ge/en/search?x=1" ||
+	if len(kb.Rows) != 2 || kb.Rows[0][0]["url"] != "https://gr.com.ge/ru/search?x=1" || kb.Rows[0][0]["text"] != "🎟 Купить N804 17:10" ||
 		kb.Rows[0][1]["callback_data"] != "stop:42" || kb.Rows[0][1]["text"] != "⏹ Стоп" ||
 		kb.Rows[1][0]["web_app"].(map[string]any)["url"] != "https://app.example" {
 		t.Fatalf("keyboard %s", c.markup)
+	}
+}
+
+// Rows queued before T13 have a fixed-language link and no hint.
+func TestBookButtonWithoutHint(t *testing.T) {
+	f, client := newFakeTelegram(t)
+	out := &memOutbox{}
+	id := int64(7)
+	out.add(3, watch.KindAlert, &id, watch.Payload{Msg: i18n.M("gr.result.sold_out"), Link: "https://gr.com.ge/en/search?x=1"})
+	_, _ = New(out, client, func() string { return "" }).Flush(context.Background())
+	var kb struct {
+		Rows [][]map[string]any `json:"inline_keyboard"`
+	}
+	_ = json.Unmarshal(f.sent()[0].markup, &kb)
+	if kb.Rows[0][0]["text"] != "🎟 Book" || kb.Rows[0][0]["url"] != "https://gr.com.ge/en/search?x=1" {
+		t.Fatalf("keyboard %v", kb.Rows)
 	}
 }

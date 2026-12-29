@@ -129,5 +129,7 @@
   "nike.warning": "⚠️ Nike, თვალთვალი #{id}: {detail}",
   "nike.expired": "🗓 Nike, თვალთვალი #{id} ვადაგასულია.",
   "quota_exceeded": "⚠️ თქვენი გეგმა იძლევა {max} აქტიურ თვალთვალს. გააუქმეთ ერთი (/gr_list, /gr_cancel), რომ ახალი დაამატოთ.",
-  "broadcast": "📢 {text}"
+  "broadcast": "📢 {text}",
+  "gr.date_too_far": "თარიღი {date} ძალიან შორსაა: gr.com.ge ბილეთებს {days} დღით ადრე ყიდის, {max}-მდე",
+  "btn.book_train": "🎟 ყიდვა {train}"
 }

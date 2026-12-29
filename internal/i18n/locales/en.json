@@ -129,5 +129,7 @@
   "nike.warning": "⚠️ Nike watch #{id}: {detail}",
   "nike.expired": "🗓 Nike watch #{id} expired.",
   "quota_exceeded": "⚠️ Your plan allows {max} active watches. Cancel one (/gr_list, /gr_cancel) to add another.",
-  "broadcast": "📢 {text}"
+  "broadcast": "📢 {text}",
+  "gr.date_too_far": "date {date} is too far ahead: gr.com.ge sells tickets {days} days ahead, up to {max}",
+  "btn.book_train": "🎟 Book {train}"
 }

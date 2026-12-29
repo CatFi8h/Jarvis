@@ -25,7 +25,7 @@ type GR interface {
 	DateRange() (min, max string)
 	TrainsFor(chatID, dir, date string) (route string, trains []gr.TrainInfo, err error)
 	CreateSearch(chatID, dir, date, trainNum, depTime string) (gr.SearchView, error)
-	BookURL(from, to, date string) string
+	BookURL(lang, from, to, date string) string
 }
 
 // Subscriber opts a chat in to a provider (nike.App).

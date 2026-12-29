@@ -138,7 +138,7 @@ func (a *App) statusFor(lang string, s Search, r watch.CheckResult) string {
 		return i18n.T(lang, "gr.st.diag", "head", head, "diag", d.Diag)
 	case r.Match.Available:
 		return i18n.T(lang, "gr.st.available", "head", head, "total", d.Total,
-			"breakdown", grprov.BreakdownArg(d.Breakdown), "url", d.BookURL)
+			"breakdown", grprov.BreakdownArg(d.Breakdown), "url", watch.LocalizeLink(d.BookURL, lang))
 	default:
 		return i18n.T(lang, "gr.st.sold_out", "head", head)
 	}
@@ -156,18 +156,25 @@ func (a *App) interval() time.Duration {
 func parseDate(tok string) (string, error) {
 	t := strings.ToLower(strings.TrimSpace(tok))
 	now := time.Now()
+	today := grprov.Today(now)
 	switch t {
 	case "today":
-		return now.Format("2006-01-02"), nil
+		return today, nil
 	case "tomorrow":
-		return now.AddDate(0, 0, 1).Format("2006-01-02"), nil
+		d, _ := time.Parse("2006-01-02", today)
+		return d.AddDate(0, 0, 1).Format("2006-01-02"), nil
 	}
 	d, err := time.Parse("2006-01-02", t)
 	if err != nil {
 		return "", userErr("gr.date_bad", "date", tok)
 	}
-	if d.Format("2006-01-02") < now.Format("2006-01-02") {
+	if d.Format("2006-01-02") < today {
 		return "", userErr("gr.date_past", "date", tok)
+	}
+	// Sales are open only this far ahead; a later date can't be bought or
+	// watched usefully (the search has no trains yet).
+	if last := grprov.LastSaleDate(now); d.Format("2006-01-02") > last {
+		return "", userErr("gr.date_too_far", "date", tok, "max", last, "days", grprov.SalesWindowDays)
 	}
 	return d.Format("2006-01-02"), nil
 }

@@ -75,7 +75,7 @@ func (a *App) searchView(s *Search) SearchView {
 		DepTime:    s.DepTime,
 		LastResult: res,
 		Available:  s.Available,
-		BookURL:    a.prov.BookURL(s.FromCode, s.ToCode, s.Date),
+		BookURL:    a.prov.BookURL(i18n.Default, s.FromCode, s.ToCode, s.Date),
 	}
 }
 
@@ -147,12 +147,14 @@ func IsInvalid(err error) bool {
 // Message renders an error for a user in lang (translated input problems).
 func Message(lang string, err error) string { return errText(lang, err) }
 
-// BookURL is the gr.com.ge booking page for a route+date.
-func (a *App) BookURL(from, to, date string) string { return a.prov.BookURL(from, to, date) }
+// BookURL is the gr.com.ge booking page for a route+date in lang.
+func (a *App) BookURL(lang, from, to, date string) string {
+	return a.prov.BookURL(lang, from, to, date)
+}
 
-// MinDate/MaxDate bound the Mini App date picker: today .. today+40d (GR opens
-// sales ~30-40 days ahead).
+// DateRange bounds the Mini App date picker and new searches: the dates on
+// sale on gr.com.ge, today .. today+19 (Tbilisi; grprov.SalesWindowDays).
 func (a *App) DateRange() (min, max string) {
 	now := time.Now()
-	return now.Format("2006-01-02"), now.AddDate(0, 0, 40).Format("2006-01-02")
+	return grprov.Today(now), grprov.LastSaleDate(now)
 }

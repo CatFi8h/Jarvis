@@ -185,6 +185,10 @@ func TestMeAndMeta(t *testing.T) {
 	if len(meta["directions"].([]any)) != 2 || meta["app_url"] != "https://app.example" || meta["bot_username"] != "" {
 		t.Fatalf("meta %v", meta)
 	}
+	// The picker covers the dates on sale: today .. today+19 (Tbilisi).
+	if meta["min_date"] != grprov.Today(time.Now()) || meta["max_date"] != grprov.LastSaleDate(time.Now()) {
+		t.Fatalf("date range %v .. %v", meta["min_date"], meta["max_date"])
+	}
 }
 
 func TestTrains(t *testing.T) {
@@ -205,8 +209,18 @@ func TestWatchLifecycleAndAuthz(t *testing.T) {
 	w := e.mustStatus(201, "POST", "/api/v1/watches", 21, body)
 	id := fmt.Sprint(int64(w["id"].(float64)))
 	if w["route"] != "Tbilisi→Batumi" || w["available"] != true || !strings.Contains(w["last_result"].(string), "AVAILABLE") ||
-		!strings.Contains(w["book_url"].(string), "gr.com.ge") {
+		!strings.Contains(w["book_url"].(string), "gr.com.ge/en/search") || !strings.Contains(w["book_url"].(string), "departureDateFrom="+tomorrow()) {
 		t.Fatalf("created %v", w)
+	}
+	// Past the sales window → rejected like a past date.
+	far := time.Now().AddDate(0, 0, grprov.SalesWindowDays+2).Format("2006-01-02")
+	if _, out := e.call("POST", "/api/v1/watches", 21, map[string]any{"provider": "gr", "params": map[string]any{"dir": "tb", "date": far, "train_number": "804"}}); code(out) != "validation_failed" {
+		t.Fatalf("too far %v", out)
+	}
+	// The booking page follows the reader's language.
+	e.mustStatus(200, "PATCH", "/api/v1/me", 21, map[string]any{"lang": "ka"})
+	if tr := e.mustStatus(200, "GET", "/api/v1/trains?dir=tb&date="+tomorrow(), 21, nil); !strings.Contains(tr["book_url"].(string), "gr.com.ge/ka/search") {
+		t.Fatalf("trains book_url %v", tr["book_url"])
 	}
 	if _, out := e.call("POST", "/api/v1/watches", 21, body); code(out) != "already_exists" {
 		t.Fatalf("duplicate %v", out)

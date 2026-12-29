@@ -76,7 +76,9 @@ func (p *Provider) Name() string { return Name }
 
 // BookURL is the gr.com.ge search page for a route+date with the configured
 // passengers.
-func (p *Provider) BookURL(from, to, date string) string { return bookURL(p.cfg, from, to, date) }
+func (p *Provider) BookURL(lang, from, to, date string) string {
+	return bookURL(p.cfg, lang, from, to, date)
+}
 
 func (p *Provider) ValidateParams(raw json.RawMessage) (watch.Params, error) {
 	var pr Params
@@ -160,7 +162,7 @@ func (p *Provider) Match(wp watch.Params, o watch.Observation) watch.MatchResult
 	pr := wp.(*Params)
 	rides, _ := o.Raw.([]ride)
 	r, ok := findRide(rides, pr)
-	link := p.BookURL(pr.From, pr.To, pr.Date)
+	link := p.BookURL(LangTemplate, pr.From, pr.To, pr.Date) // filled in per reader
 	if !ok {
 		diag := diagnose(rides, pr)
 		return watch.MatchResult{Msg: diag, Warning: diag, Details: MatchDetails{Diag: diag}, Link: link}
@@ -172,7 +174,8 @@ func (p *Provider) Match(wp watch.Params, o watch.Observation) watch.MatchResult
 		DepStation: dep.Station.Name, ArrStation: arr.Station.Name,
 		Total: total, Breakdown: strings.Join(lines, ", "), Classes: lines, BookURL: link,
 	}
-	m := watch.MatchResult{Available: total > 0, Details: d, Link: link, Msg: i18n.M("gr.result.sold_out")}
+	m := watch.MatchResult{Available: total > 0, Details: d, Link: link, Msg: i18n.M("gr.result.sold_out"),
+		LinkHint: fmt.Sprintf("N%d %s", d.TrainNo, d.DepTime)} // which train to pick on the page
 	if m.Available {
 		m.Msg = i18n.M("gr.result.available", "total", total, "breakdown", BreakdownArg(d.Breakdown))
 	}

@@ -43,7 +43,7 @@ export function SearchPage() {
 
   const d = meta.data.directions.find((x) => x.token === dir) ?? meta.data.directions[0];
   const min = meta.data.min_date || today;
-  const max = meta.data.max_date || addDays(today, 40);
+  const max = meta.data.max_date || addDays(today, 19); // gr.com.ge sells 20 days ahead
   const strip = Array.from({ length: 14 }, (_, i) => addDays(today, i)).filter((x) => x <= max);
 
   return (

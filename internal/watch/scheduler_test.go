@@ -188,7 +188,8 @@ func TestAlertRules(t *testing.T) {
 	p.avail = true
 	p.mu.Unlock()
 	step(2 * time.Minute) // becomes available → alert for the unmuted watch only
-	if st.kinds()[KindAlert] != 1 || st.notes[0].UserID != 100 || *st.notes[0].WatchID != 1 {
+	if st.kinds()[KindAlert] != 1 || st.notes[0].UserID != 100 || *st.notes[0].WatchID != 1 ||
+		st.notes[0].Link != "https://x.example/{lang}/book" || st.notes[0].LinkHint != "N812 17:10" {
 		t.Fatalf("notifications %+v", st.notes)
 	}
 	step(2 * time.Minute) // still available, within alert_repeat → quiet
@@ -271,5 +272,14 @@ func TestIntervalChangeAppliesWithoutRestart(t *testing.T) {
 	// One poll already scheduled at the old interval, then ~3 at 20 min (±20 %).
 	if n := p.count("A") - before; n < 3 || n > 5 {
 		t.Fatalf("polled %d times in 60 min after switching to 20 min", n)
+	}
+}
+
+func TestLocalizeLink(t *testing.T) {
+	if got := LocalizeLink("https://gr.com.ge/{lang}/search?a=1", "ka"); got != "https://gr.com.ge/ka/search?a=1" {
+		t.Fatal(got)
+	}
+	if got := LocalizeLink("https://gr.com.ge/en/search", "ru"); got != "https://gr.com.ge/en/search" { // old rows
+		t.Fatal(got)
 	}
 }

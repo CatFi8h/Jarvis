@@ -86,7 +86,8 @@ export function WatchCard({ w, detail = false }: { w: Watch; detail?: boolean })
         <div className="flex flex-wrap gap-2">
           {w.available && w.book_url && (
             <Button size="sm" onClick={() => openExternal(w.book_url ?? "")}>
-              <ExternalLink className="h-4 w-4" aria-hidden /> {t("watches.book")}
+              <ExternalLink className="h-4 w-4" aria-hidden />{" "}
+              {w.target ? t("watches.bookTrain", { train: w.target }) : t("watches.book")}
             </Button>
           )}
           <Button

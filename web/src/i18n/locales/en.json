@@ -35,7 +35,8 @@
     "watching": "✓ Watching",
     "book": "Book",
     "started": "Watching started — you'll get a message when seats appear.",
-    "startedAvailable": "Seats are available right now — book from Watches!"
+    "startedAvailable": "Seats are available right now — book from Watches!",
+    "bookTrain": "Book {{train}}"
   },
   "explore": {
     "title": "Seat availability by day",
@@ -72,7 +73,8 @@
     "book": "Book",
     "confirmStop": "Stop watching {{target}} on {{date}}?",
     "expiredSection": "Expired ({{count}})",
-    "notFound": "This watch doesn't exist or isn't yours."
+    "notFound": "This watch doesn't exist or isn't yours.",
+    "bookTrain": "Book {{train}}"
   },
   "detail": {
     "chartTitle": "Free seats over time",
