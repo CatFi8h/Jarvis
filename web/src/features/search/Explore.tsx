@@ -12,7 +12,7 @@ import { addDays, formatDate, tbilisiToday } from "@/lib/format";
 export function Explore({ dir, onPick }: { dir: "tb" | "bt"; onPick: (date: string) => void }) {
   const { t, i18n } = useTranslation();
   const from = tbilisiToday();
-  const to = addDays(from, 29);
+  const to = addDays(from, 19); // the dates on sale (meta.max_date)
   const av = useAvailability(dir, from, to);
 
   const data = av.data;

@@ -298,7 +298,10 @@ internal/
 - **Languages**: every user-facing string is a key in `internal/i18n/locales/*.json`
   (en is the source; ru/ka must have the same keys and placeholders). Stored
   texts are messages, not strings: `watches.last_result_key/args` and
-  notification payloads `{"msg":{"key","args"},"link"}` are rendered per reader.
+  notification payloads `{"msg":{"key","args"},"link","link_hint"}` are rendered
+  per reader. `link` may contain `{lang}` (`watch.LocalizeLink` fills it; gr's
+  shared poll result uses `grprov.LangTemplate`); `link_hint` ("N812 17:10")
+  labels the Book button (`btn.book_train`).
   The Mini App API still answers in English (T09).
 - **Leader**: `db.RunAsLeader` — only the lock holder long-polls Telegram, runs
   the scheduler and sender; a standby takes over within ~10 s when the leader's
@@ -421,7 +424,9 @@ entry in `.env.example` with a comment, and README if user-facing.
   fails on a stale diff). DB tests use `storetest.New(t)`. Enums are
   `text` + `CHECK`; ids `bigint generated always as identity`; times `timestamptz`.
 - Dates are `YYYY-MM-DD` strings (compared lexically), times `HH:MM`; GR uses
-  Tbilisi local time. Direction tokens: `tb` = Tbilisi→Batumi, `bt` = Batumi→Tbilisi.
+  Tbilisi local time. GR dates are limited to the online sales window,
+  today .. today+19 (`grprov.SalesWindowDays`, `LastSaleDate`; `gr.App.DateRange`
+  and `parseDate`). Direction tokens: `tb` = Tbilisi→Batumi, `bt` = Batumi→Tbilisi.
   Station codes: ticket-search `56014`/`57151`, schedules/core `98`/`309`.
 
 ## Do not commit

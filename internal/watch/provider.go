@@ -48,7 +48,10 @@ type MatchResult struct {
 	Msg     i18n.Msg
 	Summary string // English text; derived from Msg when empty
 	Details any    // provider-specific (e.g. gr.MatchDetails)
-	Link    string // where to act on it (e.g. the booking page), for buttons
+	Link    string // where to act on it (e.g. the booking page), for buttons; may contain {lang}
+	// LinkHint names what to pick on the Link page (e.g. "N812 17:10"); it
+	// goes on the button.
+	LinkHint string
 	// Warning, when Key is set, is a problem the owner should hear about once
 	// (e.g. "train not in the results"); cleared when the watch matches again.
 	Warning i18n.Msg

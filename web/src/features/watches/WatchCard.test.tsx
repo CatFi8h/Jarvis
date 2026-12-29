@@ -25,7 +25,7 @@ describe("WatchCard", () => {
     expect(screen.getByText("Seats available")).toBeInTheDocument();
     expect(screen.getByText(/AVAILABLE — 3 seats/)).toBeInTheDocument();
     expect(screen.getByText(/Checked 2 min\. ago/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Book/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Book N804" })).toBeInTheDocument();
     expect(await screen.findByRole("img", { name: "Free seats over time" })).toBeInTheDocument(); // sparkline
   });
 

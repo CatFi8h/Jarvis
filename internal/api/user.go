@@ -83,7 +83,7 @@ func (s *Server) watchView(lang string, w store.Watch, admin bool) watchJSON {
 			v.Route, v.Dir, v.Date, v.Target = grprov.RouteLabel(p.From, p.To), grprov.DirToken(p.From), p.Date, p.Target()
 			v.TrainNumber, v.DepTime = p.TrainNo, p.DepTime
 			if s.d.GR != nil {
-				v.BookURL = s.d.GR.BookURL(p.From, p.To, p.Date)
+				v.BookURL = s.d.GR.BookURL(lang, p.From, p.To, p.Date)
 			}
 		}
 	case nikeprov.Name:
@@ -200,7 +200,7 @@ func (s *Server) listTrains(w http.ResponseWriter, r *http.Request) {
 	}
 	from, to, _ := grprov.ParseDirection(q.Get("dir"))
 	writeJSON(w, http.StatusOK, map[string]any{"route": route, "date": q.Get("date"), "trains": trains,
-		"book_url": s.d.GR.BookURL(from, to, q.Get("date"))})
+		"book_url": s.d.GR.BookURL(principal(r).Lang, from, to, q.Get("date"))})
 }
 
 // ── watches ─────────────────────────────────────────────────────────────────

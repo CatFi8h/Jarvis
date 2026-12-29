@@ -47,7 +47,8 @@ describe("TrainCard states", () => {
     expect(screen.getByText("4 seats")).toBeInTheDocument();
     expect(screen.getByText("Economy: 3")).toBeInTheDocument();
     expect(screen.getByText("from 35 GEL")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Book/ }));
+    // The label names the train to pick on gr.com.ge's list for the day.
+    fireEvent.click(screen.getByRole("button", { name: "Book N804 17:10" }));
     expect(onBook).toHaveBeenCalledWith("https://gr.com.ge/b");
     fireEvent.click(screen.getByRole("button", { name: /Watch/ }));
     expect(onWatch).toHaveBeenCalled();

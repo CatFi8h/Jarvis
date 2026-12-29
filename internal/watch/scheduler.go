@@ -58,11 +58,12 @@ const (
 // Notification is a row for the outbox (notifications table). The sender
 // renders Msg in the recipient's language; Link becomes a button.
 type Notification struct {
-	UserID  int64
-	WatchID *int64
-	Kind    string
-	Msg     i18n.Msg
-	Link    string
+	UserID   int64
+	WatchID  *int64
+	Kind     string
+	Msg      i18n.Msg
+	Link     string // may contain {lang} (see LocalizeLink)
+	LinkHint string // button label detail, e.g. "N812 17:10"
 }
 
 // Store is the persistence the scheduler needs.
@@ -410,7 +411,7 @@ func (s *Scheduler) notifyMatch(ctx context.Context, r Renderer, w parsedWatch, 
 	if m.Available && !w.Muted &&
 		(!w.Available || w.LastAlertAt == nil || now.Sub(*w.LastAlertAt) >= repeat) {
 		s.notify(ctx, Notification{UserID: w.UserID, WatchID: &id, Kind: KindAlert,
-			Msg: r.AlertMsg(id, w.params, m), Link: m.Link})
+			Msg: r.AlertMsg(id, w.params, m), Link: m.Link, LinkHint: m.LinkHint})
 		if err := s.st.SetLastAlert(ctx, id, now); err != nil {
 			logger().Error("set last alert", "watch_id", id, "err", err)
 		}

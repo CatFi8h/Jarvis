@@ -212,7 +212,11 @@ func (s *Sender) render(n store.PendingNotification) (string, tg.SendOpts) {
 	if n.Kind == watch.KindAlert {
 		var row []tg.Button
 		if p.Link != "" {
-			row = append(row, tg.Button{Text: i18n.T(lang, "btn.book"), URL: p.Link})
+			label := i18n.T(lang, "btn.book")
+			if p.LinkHint != "" {
+				label = i18n.T(lang, "btn.book_train", "train", p.LinkHint)
+			}
+			row = append(row, tg.Button{Text: label, URL: watch.LocalizeLink(p.Link, string(lang))})
 		}
 		if n.WatchID != nil {
 			row = append(row, tg.Button{Text: i18n.T(lang, "btn.stop"), CallbackData: StopData(*n.WatchID)})

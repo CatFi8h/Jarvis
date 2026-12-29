@@ -47,7 +47,8 @@ func (f *fakeProvider) Match(p Params, o Observation) MatchResult {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.avail {
-		return MatchResult{Available: true, Summary: "available", Msg: i18n.M("gr.result.sold_out")}
+		return MatchResult{Available: true, Summary: "available", Msg: i18n.M("gr.result.sold_out"),
+			Link: "https://x.example/{lang}/book", LinkHint: "N812 17:10"}
 	}
 	return MatchResult{Summary: "none", Msg: i18n.M("gr.result.sold_out")}
 }

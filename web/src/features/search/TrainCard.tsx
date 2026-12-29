@@ -78,7 +78,9 @@ export function TrainCard({ train: t, bookUrl, busy, error, onWatch, onBook }: T
       <div className="flex flex-wrap gap-2">
         {hasSeats && bookUrl && (
           <Button size="sm" onClick={() => onBook(bookUrl)}>
-            <ExternalLink className="h-4 w-4" aria-hidden /> {tr("search.book")}
+            {/* gr.com.ge opens the day's list; the label says which train to pick there. */}
+            <ExternalLink className="h-4 w-4" aria-hidden />{" "}
+            {tr("search.bookTrain", { train: `N${String(t.number)} ${t.dep_time}` })}
           </Button>
         )}
         {t.watched ? (

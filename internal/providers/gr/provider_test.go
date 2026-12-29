@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"jarvis-bot/internal/i18n"
 	"jarvis-bot/internal/watch"
@@ -82,8 +83,9 @@ func TestPollAndMatch(t *testing.T) {
 	if !m.Available || d.Total != 3 || d.TrainNo != 804 || m.EnglishSummary() != "AVAILABLE — 3 seats (Economy: 3 @ 35 GEL)" || m.Warning.Key != "" {
 		t.Fatalf("match %+v", m)
 	}
-	if !strings.Contains(m.Link, "gr.com.ge/en/search") {
-		t.Fatalf("link %q", m.Link)
+	// Shared by every watcher → language placeholder, filled per recipient.
+	if !strings.Contains(m.Link, "gr.com.ge/{lang}/search") || m.LinkHint != "N804 "+d.DepTime {
+		t.Fatalf("link %q hint %q", m.Link, m.LinkHint)
 	}
 	for lang, want := range map[string]string{"en": "Search #7 — seats available!", "ru": "Поиск #7 — появились места!"} {
 		if txt := i18n.RenderHTML(lang, p.AlertMsg(7, wp, m)); !strings.Contains(txt, want) || !strings.Contains(txt, "N804") || !strings.Contains(txt, "Economy: 3 @ 35 GEL") {
@@ -122,5 +124,25 @@ func TestPollHTTPError(t *testing.T) {
 	var hs watch.HTTPStatuser
 	if err == nil || !errors.As(err, &hs) || hs.HTTPStatus() != 429 {
 		t.Fatalf("want HTTP 429 error, got %v", err)
+	}
+}
+
+func TestBookURL(t *testing.T) {
+	c := &Config{Passengers: "2", Child: "1", Disabled: "0"}
+	for lang, seg := range map[string]string{"en": "/en/", "ru": "/ru/", "ka": "/ka/", "de": "/en/", "": "/en/", LangTemplate: "/{lang}/"} {
+		got := bookURL(c, lang, "56014", "57151", "2027-01-05")
+		want := "https://gr.com.ge" + seg + "search?startStationCode=56014&endStationCode=57151" +
+			"&departureDateFrom=2027-01-05&standard_passengers=2&child_passengers=1&disabled_passengers=0"
+		if got != want {
+			t.Errorf("bookURL(%q) = %s, want %s", lang, got, want)
+		}
+	}
+}
+
+func TestSalesWindow(t *testing.T) {
+	// 22:30 UTC on Dec 26 is already Dec 27 in Tbilisi (UTC+4).
+	now := time.Date(2026, 12, 26, 22, 30, 0, 0, time.UTC)
+	if Today(now) != "2026-12-27" || LastSaleDate(now) != "2027-01-15" {
+		t.Fatalf("today %s, last sale %s", Today(now), LastSaleDate(now))
 	}
 }

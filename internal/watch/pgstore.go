@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"jarvis-bot/internal/i18n"
@@ -127,12 +128,17 @@ func (s *PGStore) SetWarned(ctx context.Context, id int64, warned bool) error {
 // recipient's language, and an optional link for a button.
 type Payload struct {
 	Msg  i18n.Msg `json:"msg"`
-	Link string   `json:"link,omitempty"`
+	Link string   `json:"link,omitempty"` // "{lang}" is replaced with the recipient's language
+	// LinkHint names what to pick on the Link page ("N812 17:10"), for the button.
+	LinkHint string `json:"link_hint,omitempty"`
 }
+
+// LocalizeLink fills a link's {lang} placeholder with lang.
+func LocalizeLink(link, lang string) string { return strings.ReplaceAll(link, "{lang}", lang) }
 
 // Notify queues a notification.
 func (s *PGStore) Notify(ctx context.Context, n Notification) error {
-	_, err := s.notes.Insert(ctx, n.UserID, n.WatchID, n.Kind, Payload{Msg: n.Msg, Link: n.Link})
+	_, err := s.notes.Insert(ctx, n.UserID, n.WatchID, n.Kind, Payload{Msg: n.Msg, Link: n.Link, LinkHint: n.LinkHint})
 	return err
 }
 

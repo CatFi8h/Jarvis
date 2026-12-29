@@ -129,5 +129,7 @@
   "nike.warning": "⚠️ Nike, отслеживание #{id}: {detail}",
   "nike.expired": "🗓 Nike, отслеживание #{id} истекло.",
   "quota_exceeded": "⚠️ Ваш тариф позволяет {max} активных отслеживаний. Отмените одно (/gr_list, /gr_cancel), чтобы добавить новое.",
-  "broadcast": "📢 {text}"
+  "broadcast": "📢 {text}",
+  "gr.date_too_far": "дата {date} слишком далеко: gr.com.ge продаёт билеты на {days} дней вперёд, до {max}",
+  "btn.book_train": "🎟 Купить {train}"
 }
